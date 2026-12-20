@@ -142,7 +142,7 @@ def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) 
         purpose="Read the prerequisite file",
         expected_result="The prerequisite file content is returned",
         risk=RiskLevel.READ,
-        acceptance=["output contains content"],
+        acceptance=["output contains text"],
     )
     plan = Plan(
         rationale="The second action depends on the first action's file output",
@@ -347,7 +347,7 @@ def test_durable_recovery_reconciles_plan_after_final_action_commit(tmp_path) ->
         purpose="Read reconciliation fixture",
         expected_result="File content is returned",
         risk=RiskLevel.READ,
-        acceptance=["output contains content"],
+        acceptance=["output contains text"],
     )
     plan = Plan(rationale="One read action", actions=[action])
     runtime._persist_plan_and_ack_events("reconcile-cycle", plan, [])
@@ -384,7 +384,7 @@ def test_known_failed_skill_step_counts_once_while_downstream_is_blocked(tmp_pat
         expected_result="File content is returned",
         risk=RiskLevel.READ,
         skill_id=skill.skill_id,
-        acceptance=["output contains content"],
+        acceptance=["output contains text"],
     )
     second = ActionSpec(
         tool="write_file",
