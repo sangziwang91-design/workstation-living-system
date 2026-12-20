@@ -86,6 +86,10 @@ class ApprovalManager:
             "purpose": row["purpose"],
             "expected_result": row["expected_result"],
             "risk": row["risk"],
+            "goal_id": row["goal_id"],
+            "skill_id": row["skill_id"],
+            "idempotency_key": row["idempotency_key"],
+            "acceptance": json.loads(row["acceptance_json"]),
         }
         digest = self.action_digest(action_data)
         approval_id = new_id("approval")
