@@ -290,6 +290,7 @@ def test_skill_outcome_is_recorded_once_after_approved_action_succeeds(tmp_path)
         description="Writes one file after explicit owner approval",
         trigger_terms=["write approved file"],
         steps=[{"tool": "write_file", "purpose": "write file"}],
+        risk=RiskLevel.REVERSIBLE_WRITE,
     )
     runtime.skills.add(skill)
     action = ActionSpec(
