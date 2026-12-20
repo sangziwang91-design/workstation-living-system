@@ -3864,7 +3864,8 @@ class LivingSystem:
                 outcome_text = (
                     f" promoted outcome confidence `{outcome_confidence.get('level')}`; "
                     f"successes `{outcome_confidence.get('success_count')}`; "
-                    f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`;"
+                    f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`; "
+                    f"unknown_side_effects `{outcome_confidence.get('unknown_side_effect_count', 0)}`;"
                 )
             lines.append(
                 "- "
@@ -3904,6 +3905,7 @@ class LivingSystem:
                 f" Promoted outcome history: level `{outcome_confidence.get('level')}`, "
                 f"successes `{outcome_confidence.get('success_count')}`, "
                 f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`, "
+                f"unknown_side_effects `{outcome_confidence.get('unknown_side_effect_count', 0)}`, "
                 f"recovery_successes `{outcome_confidence.get('recovery_count', 0)}`; "
                 f"{outcome_confidence.get('reason')}."
             )
@@ -3944,14 +3946,14 @@ class LivingSystem:
         if successes and unresolved_outcomes == 0:
             level = "outcome_supported"
             delta = 0.15
-            reason = "owner-approved promoted-skill actions have succeeded with no later failed or rejected candidates"
+            reason = "owner-approved promoted-skill actions have succeeded with no later failed, rejected, or unresolved side-effect outcomes"
         elif successes and unresolved_outcomes > 0:
             if recovery_count >= unresolved_outcomes:
                 level = "recovered_outcome_supported"
                 delta = 0.12
                 reason = (
                     "owner-approved fallback-restored repair successes offset the "
-                    "recorded failed or rejected promoted candidates while preserving "
+                    "recorded failed, rejected, or unresolved-side-effect promoted candidates while preserving "
                     "their evidence"
                 )
             elif recovery_count > 0:
@@ -3965,7 +3967,7 @@ class LivingSystem:
             else:
                 level = "mixed_outcome"
                 delta = 0.05
-                reason = "successful promoted-skill outcomes exist, but later failed or rejected candidates reduce confidence"
+                reason = "successful promoted-skill outcomes exist, but later failures, rejections, or unresolved side effects reduce confidence"
         elif unresolved_outcomes > 0:
             level = "confidence_withheld"
             delta = -0.1
