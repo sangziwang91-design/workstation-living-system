@@ -1899,7 +1899,7 @@ def test_architecture_validation_checks_runtime_provider_route(tmp_path: Path) -
 def test_architecture_validation_checks_runtime_approval_receipts(tmp_path: Path) -> None:
     result = validate_runtime_approval_receipts(tmp_path / "home")
     assert result.pass_id == "P03"
-    assert result.verdict == "ADMIT_SHADOW_ONLY", result.details
+    assert result.verdict == "ADMIT_SHADOW_ONLY", result.notes
     assert len(result.evidence) == 3
 
 
