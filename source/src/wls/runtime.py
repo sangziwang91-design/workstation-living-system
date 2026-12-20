@@ -5537,7 +5537,7 @@ class LivingSystem:
             expected_result=(
                 "Read-only PR/CI status evidence is captured without commenting, merging, pushing, or changing GitHub state"
             ),
-            risk=RiskLevel.READ,
+            risk=RiskLevel.HIGH,
             goal_id=goal_id,
             idempotency_key=digest_json(
                 {
@@ -5752,7 +5752,7 @@ class LivingSystem:
             expected_result=(
                 "Read-only post-update PR/CI status evidence is captured without commenting, merging, pushing, or changing GitHub state"
             ),
-            risk=RiskLevel.READ,
+            risk=RiskLevel.HIGH,
             goal_id=goal_id,
             idempotency_key=digest_json(
                 {
