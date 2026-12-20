@@ -2841,9 +2841,9 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
         (failed_promoted_step["action_id"],),
     )
 
-    assert failed_promoted_outcome["status"] == "FAILED"
+    assert failed_promoted_outcome["status"] == "UNKNOWN_SIDE_EFFECT"
     assert failed_promoted_outcome["promoted_repair_skill_outcome"] is None
-    assert failed_promoted_action["status"] == "FAILED"
+    assert failed_promoted_action["status"] == "UNKNOWN_SIDE_EFFECT"
     assert (
         runtime.db.query_one(
             "SELECT use_count FROM skills WHERE skill_id=?",
