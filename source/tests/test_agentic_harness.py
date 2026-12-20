@@ -2114,7 +2114,7 @@ def test_approval_digest_binds_acceptance_contract() -> None:
 
 
 def test_high_risk_node_requires_consumed_action_approval_before_lease(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime = LivingSystem(default_config(tmp_path / "home"))
     receipt = runtime.agentic.admit_and_compile(
@@ -2146,9 +2146,27 @@ def test_high_risk_node_requires_consumed_action_approval_before_lease(
     approval_id = runtime.approvals.issue(
         binding["action_id"], True, 30, "owner approves this exact task node"
     )
+    authorize = runtime.agentic.authorize_node_after_approval
+
+    def interrupt_authorization(*_args, **_kwargs):
+        raise RuntimeError("simulated crash after action completion")
+
+    monkeypatch.setattr(
+        runtime.agentic, "authorize_node_after_approval", interrupt_authorization
+    )
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        runtime.resume_action(binding["action_id"])
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?",
+        (binding["action_id"],),
+    )["status"] == "SUCCEEDED"
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
+
+    monkeypatch.setattr(runtime.agentic, "authorize_node_after_approval", authorize)
     resumed = runtime.resume_action(binding["action_id"])
 
     assert resumed["success"] is True
+    assert resumed["reconciled"] is True
     assert resumed["node_authorization"]["approval_id"] == approval_id
     assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.READY
     lease = runtime.agentic.acquire_ready_leases(
