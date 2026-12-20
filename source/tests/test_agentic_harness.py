@@ -342,12 +342,14 @@ def test_worker_registry_rejects_unknown_and_overrisk_workers(tmp_path: Path) ->
         lease_id=low_risk_lease.lease_id,
         result={"ok": True},
     )
-    with pytest.raises(PermissionError, match="max risk"):
-        harness.acquire_ready_leases(
-            graph_id,
-            worker_id="readonly-inspector",
-            owner_authorized_node_ids={"execute"},
-        )
+    blocked = harness.acquire_ready_leases(
+        graph_id,
+        worker_id="readonly-inspector",
+        owner_authorized_node_ids={"execute"},
+    )
+    graph = harness.load_graph(graph_id)
+    assert blocked == []
+    assert graph.nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
 
 def test_living_system_binds_leased_agentic_node_to_canonical_action(
@@ -2116,3 +2118,50 @@ def test_approval_digest_binds_acceptance_contract() -> None:
     )
 
     assert ApprovalManager.action_digest(base) != ApprovalManager.action_digest(changed)
+
+
+def test_high_risk_node_requires_consumed_action_approval_before_lease(
+    tmp_path: Path,
+) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    receipt = runtime.agentic.admit_and_compile(
+        "Publish release to an external system",
+        acceptance=["owner approval is present"],
+        evidence_required=["approval receipt"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    plan_lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    )[0]
+    assert plan_lease.node_id == "plan"
+    runtime.agentic.complete_node(
+        graph_id,
+        "plan",
+        lease_id=plan_lease.lease_id,
+        result={"ok": True},
+    )
+
+    assert runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    ) == []
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
+
+    binding = runtime.bind_agentic_node_to_action(
+        graph_id,
+        "execute",
+        reason="create exact owner approval gate",
+    )
+    assert binding["action_status"] == "WAITING_APPROVAL"
+
+    approval_id = runtime.approvals.issue(
+        binding["action_id"], True, 30, "owner approves this exact task node"
+    )
+    resumed = runtime.resume_action(binding["action_id"])
+
+    assert resumed["success"] is True
+    assert resumed["node_authorization"]["approval_id"] == approval_id
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.READY
+    lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    )[0]
+    assert lease.node_id == "execute"
