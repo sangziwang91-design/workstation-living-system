@@ -167,9 +167,7 @@ def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) 
         "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
     )["status"] == "PLANNED"
 
-    approval_id = runtime.approvals.issue(
-        first.action_id, True, 30, "approve prerequisite write"
-    )
+    runtime.approvals.issue(first.action_id, True, 30, "approve prerequisite write")
     resumed = runtime.resume_action(first.action_id)
     assert resumed["success"] is True
     assert runtime.db.query_one(
