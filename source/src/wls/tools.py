@@ -33,8 +33,11 @@ class ToolDefinition:
 
 
 class ToolRegistry:
-    def __init__(self, policy: PolicyEngine):
+    def __init__(
+        self, policy: PolicyEngine, *, execution_token: object | None = None
+    ):
         self.policy = policy
+        self._execution_token = execution_token
         self._tools: dict[str, ToolDefinition] = {}
         self.register_defaults()
 
@@ -59,9 +62,16 @@ class ToolRegistry:
         except KeyError as exc:
             raise KeyError(f"unknown tool: {name}") from exc
 
-    def execute(self, action: ActionSpec) -> ActionResult:
+    def execute(
+        self, action: ActionSpec, *, execution_token: object | None = None
+    ) -> ActionResult:
         started = utc_now()
         try:
+            if (
+                self._execution_token is not None
+                and execution_token is not self._execution_token
+            ):
+                raise PermissionError("runtime execution capability required")
             self.policy.validate_arguments(action)
             definition = self.get(action.tool)
             output = definition.handler(action.arguments)
