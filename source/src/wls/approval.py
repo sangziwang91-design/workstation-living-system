@@ -74,6 +74,12 @@ class ApprovalManager:
     def issue(
         self, action_id: str, approve: bool, ttl_minutes: int = 30, reason: str = ""
     ) -> str:
+        if type(approve) is not bool:
+            raise ValueError("approval decision must be an explicit boolean")
+        if isinstance(ttl_minutes, bool) or not isinstance(ttl_minutes, int) or not 1 <= ttl_minutes <= 60:
+            raise ValueError("approval TTL must be an integer within 1..60 minutes")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            raise ValueError("approval reason must be non-empty and at most 500 characters")
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None:
             raise KeyError(action_id)
