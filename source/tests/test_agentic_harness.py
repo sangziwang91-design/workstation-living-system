@@ -27,6 +27,21 @@ def _harness(tmp_path: Path) -> AgenticHarness:
     return AgenticHarness(db, ledger)
 
 
+
+def _complete_node_with_status(
+    harness: AgenticHarness,
+    graph_id: str,
+    node_id: str,
+    lease_id: str,
+) -> dict[str, object]:
+    return harness.complete_node_with_acceptance(
+        graph_id,
+        node_id,
+        lease_id=lease_id,
+        result={"status": "SUCCEEDED", "ok": True},
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
+    )
+
 def test_task_admission_risk_floor_cannot_be_lowered_by_model_hint() -> None:
     intent = TaskAdmissionClassifier().admit(
         "Delete production records after sending the external release email",
@@ -148,11 +163,8 @@ def test_high_risk_node_waits_for_approval_without_lease(tmp_path: Path) -> None
     graph = harness.load_graph(graph_id)
 
     assert leases[0].node_id == "plan"
-    harness.complete_node(
-        graph_id,
-        leases[0].node_id,
-        lease_id=leases[0].lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        harness, graph_id, leases[0].node_id, leases[0].lease_id
     )
     waiting = harness.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow", limit=3
@@ -336,11 +348,8 @@ def test_worker_registry_rejects_unknown_and_overrisk_workers(tmp_path: Path) ->
     low_risk_lease = harness.acquire_ready_leases(
         graph_id, worker_id="readonly-inspector", limit=1
     )[0]
-    harness.complete_node(
-        graph_id,
-        low_risk_lease.node_id,
-        lease_id=low_risk_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        harness, graph_id, low_risk_lease.node_id, low_risk_lease.lease_id
     )
     blocked = harness.acquire_ready_leases(
         graph_id,
@@ -404,11 +413,8 @@ def test_agentic_node_action_binding_preserves_owner_gate_for_high_risk(
     plan_lease = runtime.agentic.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, graph_id, plan_lease.node_id, plan_lease.lease_id
     )
     execute_lease = runtime.agentic.acquire_ready_leases(
         graph_id,
@@ -641,7 +647,9 @@ def test_agentic_process_auditor_flags_green_nodes_without_acceptance_trace(
     review_lease = runtime.agentic.acquire_ready_leases(
         review_graph_id, worker_id="readonly-inspector"
     )[0]
-    runtime.agentic.complete_node(
+    # Simulate a legacy raw completion so the process auditor proves it detects
+    # a green node that has no independent acceptance trace.
+    runtime.agentic._complete_node_after_acceptance(
         review_graph_id,
         review_lease.node_id,
         lease_id=review_lease.lease_id,
@@ -1684,11 +1692,8 @@ def test_agentic_harness_epoch_audit_records_safety_invariants(
     plan_lease = runtime.agentic.acquire_ready_leases(
         risky_graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        risky_graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, risky_graph_id, plan_lease.node_id, plan_lease.lease_id
     )
     execute_lease = runtime.agentic.acquire_ready_leases(
         risky_graph_id,
@@ -2134,11 +2139,8 @@ def test_high_risk_node_requires_consumed_action_approval_before_lease(
         graph_id, worker_id="owner-gated-executor-shadow", limit=1
     )[0]
     assert plan_lease.node_id == "plan"
-    runtime.agentic.complete_node(
-        graph_id,
-        "plan",
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, graph_id, "plan", plan_lease.lease_id
     )
 
     assert runtime.agentic.acquire_ready_leases(
