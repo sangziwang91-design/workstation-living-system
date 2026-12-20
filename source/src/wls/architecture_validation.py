@@ -199,24 +199,30 @@ def validate_runtime_approval_receipts(home: Path) -> ArchitecturePassResult:
         """
     )
     event_types = [str(row["event_type"]) for row in evidence]
-    if (
-        not outcome.get("success")
-        or replay_allowed
-        or expired_allowed
-        or envelope.get("consumed_at") is not None
-        or not envelope.get("nonce")
-        or not envelope.get("signature")
-        or completed is None
-        or completed["status"] != "SUCCEEDED"
-        or "approval_issued" not in event_types
-        or "approval_consumed" not in event_types
-        or "action_completed" not in event_types
-    ):
+    checks = {
+        "action_success": bool(outcome.get("success")),
+        "approval_replay_rejected": not replay_allowed,
+        "expired_approval_rejected": not expired_allowed,
+        "envelope_unconsumed_before_execution": envelope.get("consumed_at") is None,
+        "nonce_present": bool(envelope.get("nonce")),
+        "signature_present": bool(envelope.get("signature")),
+        "action_completed": completed is not None and completed["status"] == "SUCCEEDED",
+        "approval_issued_event": "approval_issued" in event_types,
+        "approval_consumed_event": "approval_consumed" in event_types,
+        "action_completed_event": "action_completed" in event_types,
+    }
+    failed_checks = [name for name, passed in checks.items() if not passed]
+    if failed_checks:
         return ArchitecturePassResult(
             "P03",
             "BLOCKED",
             [approved_action.action_id, approval_id],
-            ["approval/tool receipt runtime validation failed"],
+            [
+                f"approval/tool receipt runtime validation failed: {failed_checks}",
+                json.dumps(checks, ensure_ascii=False, sort_keys=True),
+                f"action_outcome={json.dumps(outcome, ensure_ascii=False, sort_keys=True)}",
+                f"event_types={event_types}",
+            ],
         )
     return ArchitecturePassResult(
         "P03",
