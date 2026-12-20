@@ -2068,6 +2068,8 @@ class AgenticHarness:
             worker_id, node, graph=graph, connection=connection
         )
         graph.transition(node.node_id, TaskNodeStatus.LEASED)
+        if graph.nodes[node.node_id].status is not TaskNodeStatus.LEASED:
+            raise ValueError("node lease denied because its attempt budget is exhausted")
         graph.nodes[node.node_id].lease_id = lease_id
         graph.nodes[node.node_id].worker_id = worker_id
         lease = NodeLease(
