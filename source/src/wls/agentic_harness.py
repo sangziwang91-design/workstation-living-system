@@ -2367,8 +2367,51 @@ class AgenticHarness:
             raise PermissionError("active node lease is required")
         return row
 
-    @staticmethod
-    def _expire_leases(connection: Any, now: str) -> None:
+    def _expire_leases(self, connection: Any, now: str) -> None:
+        expired = connection.execute(
+            """
+            SELECT lease_id,graph_id,node_id,worker_id,expires_at
+            FROM agentic_node_leases
+            WHERE status='ACTIVE' AND expires_at <= ?
+            ORDER BY expires_at,lease_id
+            """,
+            (now,),
+        ).fetchall()
+        for lease in expired:
+            graph = self._load_graph_for_update(str(lease["graph_id"]), connection)
+            node = graph.nodes.get(str(lease["node_id"]))
+            reconciled = bool(
+                node is not None
+                and node.status is TaskNodeStatus.LEASED
+                and node.lease_id == str(lease["lease_id"])
+            )
+            if reconciled and node is not None:
+                # Expiry is not proof that a worker did nothing. Quarantine the
+                # node as a failed attempt with unknown external outcome; retry
+                # still requires an independently recorded repair candidate.
+                node.metadata["lease_expiry_outcome"] = "UNKNOWN_SIDE_EFFECT"
+                node.metadata["expired_lease_id"] = str(lease["lease_id"])
+                graph.fail(
+                    node.node_id,
+                    "lease expired; worker outcome is unknown and requires reconciliation",
+                )
+                node.worker_id = None
+                self._persist_graph(graph, connection)
+            self.ledger.append(
+                "agentic_task_node_lease_expired",
+                {
+                    "graph_id": str(lease["graph_id"]),
+                    "node_id": str(lease["node_id"]),
+                    "lease_id": str(lease["lease_id"]),
+                    "worker_id": str(lease["worker_id"]),
+                    "expires_at": str(lease["expires_at"]),
+                    "graph_reconciled": reconciled,
+                    "claim_ceiling": (
+                        "expired lease quarantined; no assertion that worker did or did not execute"
+                    ),
+                },
+                connection,
+            )
         connection.execute(
             """
             UPDATE agentic_node_leases
