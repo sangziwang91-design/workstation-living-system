@@ -2062,6 +2062,18 @@ def test_task_graph_snapshot_rejects_tampering_and_missing_risk() -> None:
     with pytest.raises(ValueError, match="missing explicit risk"):
         TaskGraph.from_snapshot(missing_risk)
 
+    malformed_dependencies = json.loads(json.dumps(snapshot))
+    malformed_dependencies["nodes"]["inspect"]["dependencies"] = "ab"
+    malformed_dependencies["graph_digest"] = digest_json({
+        key: malformed_dependencies[key]
+        for key in (
+            "graph_id", "intent_id", "max_revisions", "revision_count",
+            "created_at", "updated_at", "nodes",
+        )
+    })
+    with pytest.raises(ValueError, match="dependencies must be string identifiers"):
+        TaskGraph.from_snapshot(malformed_dependencies)
+
 
 def test_expired_worker_lease_quarantines_graph_node_for_reconciliation(
     tmp_path: Path,
