@@ -186,7 +186,7 @@ def test_remote_http_must_be_https_and_use_env_secret(monkeypatch):
 
 def test_http_client_uses_fixed_endpoint_and_does_not_log_key(monkeypatch):
     port = OpenAICompatibleProposalPort(
-        model_id="remote-model", base_url="https://api.example"
+        model_id="remote-model", base_url="https://api.example",
         privacy="external_allowed",
         cost_class="free",
         max_cost_class="free",
@@ -404,8 +404,8 @@ def test_http_adapter_explicit_token_and_prompt_gates(monkeypatch):
         port.propose("z" * 12_001, max_output_bytes=1024)
     with pytest.raises(ValueError, match="per-call token"):
         OpenAICompatibleProposalPort(
-            model_id="m", base_url="https://api.example", max_output_tokens=0
-        privacy="external_allowed",
+            model_id="m", base_url="https://api.example", max_output_tokens=0,
+            privacy="external_allowed",
         cost_class="free",
         max_cost_class="free",
         paid=False,
