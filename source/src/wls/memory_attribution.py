@@ -234,6 +234,14 @@ class MemoryAttributionStore:
             return True
         return None
 
+    @staticmethod
+    def _memory_outcome_from_task_and_predictions(
+        task_success: bool | None, prediction_statuses: list[str]
+    ) -> bool | None:
+        if any(str(status).strip().upper() == "REFUTED" for status in prediction_statuses):
+            return False
+        return task_success
+
     def resolve(
         self,
         cycle_id: str,
@@ -260,7 +268,10 @@ class MemoryAttributionStore:
         ]
         selected_ids = json.loads(row["selected_memory_ids_json"])
         memory_delta = float(row["memory_delta"])
-        negative_feedback = task_success is False or "REFUTED" in prediction_statuses
+        memory_outcome = self._memory_outcome_from_task_and_predictions(
+            task_success, prediction_statuses
+        )
+        negative_feedback = memory_outcome is False
         attributable = (
             bool(row["memory_changed_decision"])
             and bool(selected_ids)
@@ -275,7 +286,7 @@ class MemoryAttributionStore:
         transitions = (
             self.memory_index.record_outcome(
                 selected_ids,
-                success=task_success,
+                success=memory_outcome,
                 prediction_statuses=prediction_statuses,
                 source_ids=source_ids,
             )
@@ -284,6 +295,7 @@ class MemoryAttributionStore:
         )
         outcome = {
             "task_success": task_success,
+            "memory_outcome": memory_outcome,
             "prediction_statuses": prediction_statuses,
             "attributable": attributable,
             "attribution_threshold": MATERIAL_MEMORY_DELTA,
