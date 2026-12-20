@@ -334,3 +334,31 @@ def test_skill_outcome_is_recorded_once_after_approved_action_succeeds(tmp_path)
     assert outcome_row["success"] == 1
     assert skill_row["use_count"] == 1
     assert skill_row["success_rate"] == 1.0
+
+
+def test_durable_recovery_reconciles_plan_after_final_action_commit(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    target = runtime.config.sandbox_path / "reconcile.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("reconcile", encoding="utf-8")
+    action = ActionSpec(
+        tool="read_file",
+        arguments={"path": str(target)},
+        purpose="Read reconciliation fixture",
+        expected_result="File content is returned",
+        risk=RiskLevel.READ,
+        acceptance=["output contains content"],
+    )
+    plan = Plan(rationale="One read action", actions=[action])
+    runtime._persist_plan_and_ack_events("reconcile-cycle", plan, [])
+    outcomes = runtime._execute_plan(plan)
+    assert outcomes[0]["status"] == "SUCCEEDED"
+
+    runtime.db.execute(
+        "UPDATE plans SET status='IN_PROGRESS' WHERE plan_id=?", (plan.plan_id,)
+    )
+    runtime._resume_durable_actions()
+
+    assert runtime.db.query_one(
+        "SELECT status FROM plans WHERE plan_id=?", (plan.plan_id,)
+    )["status"] == "COMPLETED"
