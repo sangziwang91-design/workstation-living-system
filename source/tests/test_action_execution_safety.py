@@ -314,8 +314,8 @@ def test_skill_outcome_is_recorded_once_after_approved_action_succeeds(tmp_path)
     outcomes = runtime._execute_plan(plan)
     assert outcomes[0]["status"] == "WAITING_APPROVAL"
     assert runtime.db.query_one(
-        "SELECT COUNT(*) AS n FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
-        (plan.plan_id, skill.skill_id),
+        "SELECT COUNT(*) AS n FROM skill_action_outcomes WHERE action_id=?",
+        (action.action_id,),
     )["n"] == 0
 
     runtime.approvals.issue(action.action_id, True, 10, "approve skill action")
@@ -324,8 +324,8 @@ def test_skill_outcome_is_recorded_once_after_approved_action_succeeds(tmp_path)
     runtime._record_plan_skill_outcomes(plan.plan_id)
 
     outcome_row = runtime.db.query_one(
-        "SELECT success FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
-        (plan.plan_id, skill.skill_id),
+        "SELECT success FROM skill_action_outcomes WHERE action_id=?",
+        (action.action_id,),
     )
     skill_row = runtime.db.query_one(
         "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
@@ -411,8 +411,8 @@ def test_known_failed_skill_step_counts_once_while_downstream_is_blocked(tmp_pat
         "SELECT use_count,success_rate FROM skills WHERE skill_id=?", (skill.skill_id,)
     )
     outcome_row = runtime.db.query_one(
-        "SELECT success FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
-        (plan.plan_id, skill.skill_id),
+        "SELECT success FROM skill_action_outcomes WHERE action_id=?",
+        (first.action_id,),
     )
     assert outcome_row["success"] == 0
     assert skill_row["use_count"] == 1
