@@ -115,7 +115,11 @@ def test_unknown_side_effect_retry_requires_explicit_reconciliation_evidence(tmp
     runtime.resolve_unknown_action(action.action_id, "RETRY_SAFE", evidence)
 
     row = runtime.db.query_one(
-        "SELECT status,error FROM actions WHERE action_id=?", (action.action_id,)
+        "SELECT status,error,approval_id,started_at,result_json FROM actions WHERE action_id=?",
+        (action.action_id,),
     )
     assert row["status"] == "PLANNED"
+    assert row["approval_id"] is None
+    assert row["started_at"] is None
+    assert row["result_json"] is None
     assert "no_side_effect_verified" in row["error"]
