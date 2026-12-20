@@ -417,3 +417,23 @@ def test_known_failed_skill_step_counts_once_while_downstream_is_blocked(tmp_pat
     assert outcome_row["success"] == 0
     assert skill_row["use_count"] == 1
     assert skill_row["success_rate"] == 0.0
+
+
+def test_living_system_tool_registry_rejects_direct_execution_without_runtime_capability(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    target = runtime.config.sandbox_path / "direct-bypass.txt"
+    action = ActionSpec(
+        tool="write_file",
+        arguments={"path": str(target), "content": "must not execute"},
+        purpose="Attempt direct tool execution",
+        expected_result="File is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
+    )
+
+    result = runtime.tools.execute(action)
+
+    assert result.success is False
+    assert result.observed_side_effect is False
+    assert "runtime execution capability required" in str(result.error)
+    assert not target.exists()
