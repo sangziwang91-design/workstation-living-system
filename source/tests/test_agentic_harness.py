@@ -14,7 +14,7 @@ from wls.config import default_config
 from wls.evidence import EvidenceLedger
 from wls.db import Database
 from wls.runtime import LivingSystem
-from wls.schemas import MemoryItem, RiskLevel, TaskNodeStatus, digest_json
+from wls.schemas import ActionSpec, MemoryItem, RiskLevel, TaskNodeStatus, digest_json
 from wls.task_admission import TaskAdmissionClassifier
 from wls.task_graph import TaskGraph, TaskNode
 from wls.ui_projection import OwnerConsoleProductProjection
