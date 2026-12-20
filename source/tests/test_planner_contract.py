@@ -124,7 +124,7 @@ def test_remote_planner_blocks_owner_specific_context_without_explicit_opt_in() 
             "base_url": "https://api.example.com/v1",
             "endpoint_path": "/chat/completions",
             "model": "free-model",
-            "api_key_env": "WLS_TEST_MISSING_KEY",
+            "api_key_env": "WLS_TEST_MISSING_API_KEY",
         }
     )
 
@@ -156,5 +156,54 @@ def test_remote_planner_blocks_unlabelled_owner_memory_without_explicit_opt_in()
                         "content": {"summary": "private project detail"},
                     }
                 ],
+            }
+        )
+
+
+def test_remote_planner_requires_explicit_free_only_disclosure_policy() -> None:
+    provider = OpenAICompatibleProvider(
+        {
+            "base_url": "https://api.example.com/v1",
+            "model": "free-model",
+            "api_key_env": "WLS_TEST_MISSING_API_KEY",
+        }
+    )
+
+    with pytest.raises(PermissionError, match="free-only cost ceiling"):
+        provider.create_plan({"cycle_id": "cycle-test"})
+
+
+def test_remote_planner_rejects_unclassified_context_fields() -> None:
+    provider = OpenAICompatibleProvider(
+        {
+            "base_url": "https://api.example.com/v1",
+            "model": "free-model",
+            "api_key_env": "WLS_TEST_MISSING_API_KEY",
+        }
+    )
+
+    with pytest.raises(PermissionError, match="unclassified WLS context"):
+        provider.create_plan(
+            {"cycle_id": "cycle-test", "new_future_context_field": {"owner_note": "private"}}
+        )
+
+
+def test_remote_planner_rejects_unsafe_base_url_path() -> None:
+    with pytest.raises(ValueError, match="unsafe provider base_url"):
+        OpenAICompatibleProvider(
+            {
+                "base_url": "https://api.example.com/v1/../admin",
+                "model": "free-model",
+            }
+        )
+
+
+def test_remote_planner_rejects_non_dedicated_api_key_environment_variable() -> None:
+    with pytest.raises(ValueError, match="dedicated"):
+        OpenAICompatibleProvider(
+            {
+                "base_url": "https://api.example.com/v1",
+                "model": "free-model",
+                "api_key_env": "GITHUB_TOKEN",
             }
         )
