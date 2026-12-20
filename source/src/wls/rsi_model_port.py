@@ -365,7 +365,7 @@ class OpenAICompatibleProposalPort:
             })
             or not safe_endpoint_path
         ):
-            raise ValueError("base_url and endpoint_path must be safe HTTPS/loopback API paths without credentials")
+            raise ValueError("base_url and endpoint_path must use safe HTTPS or loopback HTTP API paths without credentials")
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", api_key_env):
             raise ValueError("invalid credential environment variable")
         if not model_id.strip() or not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or timeout_seconds > 180:
