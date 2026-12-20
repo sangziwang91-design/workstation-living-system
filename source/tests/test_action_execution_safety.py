@@ -4,6 +4,8 @@ from wls.config import default_config
 from wls.policy import PolicyEngine
 from wls.schemas import ActionSpec, RiskLevel
 from wls.tools import ToolDefinition, ToolRegistry
+from wls.runtime import LivingSystem
+from wls.architecture_validation import _insert_waiting_write_action
 
 
 def test_tool_failure_after_reversible_side_effect_is_marked_uncertain() -> None:
@@ -57,3 +59,31 @@ def test_unknown_plugin_side_effect_class_is_rejected() -> None:
         assert "unknown side-effect class" in str(exc)
     else:
         raise AssertionError("unknown side-effect class was accepted")
+
+
+def test_approval_consumption_and_running_claim_are_atomic(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    action = _insert_waiting_write_action(
+        runtime, runtime.config.sandbox_path / "atomic-approval.txt", "payload"
+    )
+    approval_id = runtime.approvals.issue(
+        action.action_id, True, 5, "test atomic execution claim"
+    )
+
+    assert runtime.approvals.validate_and_consume(
+        action, approval_id, claim_action=True
+    ) is True
+    row = runtime.db.query_one(
+        "SELECT status,approval_id FROM actions WHERE action_id=?",
+        (action.action_id,),
+    )
+    approval = runtime.db.query_one(
+        "SELECT consumed_at FROM approvals WHERE approval_id=?",
+        (approval_id,),
+    )
+    assert row["status"] == "RUNNING"
+    assert row["approval_id"] == approval_id
+    assert approval["consumed_at"] is not None
+    assert runtime.approvals.validate_and_consume(
+        action, approval_id, claim_action=True
+    ) is False
