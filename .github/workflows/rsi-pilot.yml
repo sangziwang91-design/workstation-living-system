@@ -163,6 +163,7 @@ jobs:
     env:
       WLS_RSI_API_KEY: ${{ secrets.WLS_RSI_API_KEY }}
       WLS_RSI_BASE_URL: ${{ vars.WLS_RSI_BASE_URL }}
+      WLS_RSI_ENDPOINT_PATH: ${{ vars.WLS_RSI_ENDPOINT_PATH || '/v1/chat/completions' }}
       WLS_RSI_MODEL_ID: ${{ vars.WLS_RSI_MODEL_ID }}
       WLS_HOME: ${{ github.workspace }}/.wls-risk-home
     steps:
@@ -186,6 +187,7 @@ jobs:
           python -m wls --config "$WLS_HOME/config.json" rsi-risk \
             --run-id "gh-${GITHUB_RUN_ID}" --mode run \
             --model-id "$WLS_RSI_MODEL_ID" --base-url "$WLS_RSI_BASE_URL" \
+            --endpoint-path "$WLS_RSI_ENDPOINT_PATH" \
             --confirm-model-usage --generations 2 --branches 1 \
             > rsi-risk-result.json
           cat rsi-risk-result.json
