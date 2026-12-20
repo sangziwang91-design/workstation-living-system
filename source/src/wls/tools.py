@@ -66,6 +66,7 @@ class ToolRegistry:
         self, action: ActionSpec, *, execution_token: object | None = None
     ) -> ActionResult:
         started = utc_now()
+        handler_started = False
         try:
             if (
                 self._execution_token is not None
@@ -74,6 +75,7 @@ class ToolRegistry:
                 raise PermissionError("runtime execution capability required")
             self.policy.validate_arguments(action)
             definition = self.get(action.tool)
+            handler_started = True
             output = definition.handler(action.arguments)
             return ActionResult(
                 action_id=action.action_id,
@@ -90,7 +92,8 @@ class ToolRegistry:
                 started_at=started,
                 error=f"{type(exc).__name__}: {exc}"[:4000],
                 observed_side_effect=(
-                    self._tools[action.tool].side_effect_class != "none"
+                    handler_started
+                    and self._tools[action.tool].side_effect_class != "none"
                     if action.tool in self._tools
                     else False
                 ),
