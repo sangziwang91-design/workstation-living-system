@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from pathlib import Path
 import json
+from pathlib import Path
 
+from wls.architecture_validation import _insert_waiting_write_action
 from wls.config import default_config
 from wls.runtime import LivingSystem
 from wls.schemas import MemoryItem, utc_now
-from wls.architecture_validation import _insert_waiting_write_action
 
 
 def make_runtime(tmp_path: Path) -> LivingSystem:
