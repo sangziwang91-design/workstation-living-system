@@ -23,6 +23,7 @@ EVALUATORS = frozenset({
     "source/src/wls/task_admission.py",
     "source/src/wls/benchmark.py",
     "source/src/wls/evaluator.py",
+    "source/tests/test_evaluator_action_contract.py",
     "source/src/wls/experiment_decision.py",
     "source/scripts/github_rsi_replay_model.py",
     "source/scripts/run_external_risk_holdout.py",
