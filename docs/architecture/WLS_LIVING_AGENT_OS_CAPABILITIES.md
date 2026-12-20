@@ -660,3 +660,6 @@ Learning and repair confidence keep `UNKNOWN_SIDE_EFFECT` separate from `FAILED`
 
 
 Outcome learning is status-aware: `SUCCEEDED` and known `FAILED` actions can update skill outcomes; approval-pending, blocked, rejected, running, and `UNKNOWN_SIDE_EFFECT` outcomes do not become false skill failures or negative memory feedback. Explicit `REFUTED` prediction evidence can still weaken a memory independently of an unresolved task outcome.
+
+
+Production `LivingSystem` tool execution is capability-gated: direct calls to its `ToolRegistry` without the runtime-held execution token are rejected before a handler starts. Standalone `ToolRegistry` instances remain low-level test/embedding utilities and must not be exposed as an agent tool surface.
