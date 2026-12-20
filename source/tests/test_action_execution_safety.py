@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from wls.config import default_config
 from wls.policy import PolicyEngine
-from wls.schemas import ActionSpec, RiskLevel
+from wls.schemas import ActionSpec, Plan, RiskLevel
 from wls.tools import ToolDefinition, ToolRegistry
 from wls.runtime import LivingSystem
 from wls.architecture_validation import _insert_waiting_write_action
@@ -123,3 +123,61 @@ def test_unknown_side_effect_retry_requires_explicit_reconciliation_evidence(tmp
     assert row["started_at"] is None
     assert row["result_json"] is None
     assert "no_side_effect_verified" in row["error"]
+
+
+def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    target = runtime.config.sandbox_path / "ordered.txt"
+    first = ActionSpec(
+        tool="write_file",
+        arguments={"path": str(target), "content": "ordered"},
+        purpose="Write the prerequisite file",
+        expected_result="The prerequisite file exists",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
+    )
+    second = ActionSpec(
+        tool="read_file",
+        arguments={"path": str(target)},
+        purpose="Read the prerequisite file",
+        expected_result="The prerequisite file content is returned",
+        risk=RiskLevel.READ,
+        acceptance=["output contains content"],
+    )
+    plan = Plan(
+        rationale="The second action depends on the first action's file output",
+        actions=[first, second],
+    )
+    runtime._persist_plan_and_ack_events("ordered-cycle", plan, [])
+
+    outcomes = runtime._execute_plan(plan)
+    assert outcomes[0]["status"] == "WAITING_APPROVAL"
+    assert outcomes[1]["status"] == "BLOCKED_BY_PREVIOUS_ACTION"
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
+    )["status"] == "PLANNED"
+
+    recovery = runtime._resume_durable_actions()
+    assert any(
+        item.get("action_id") == second.action_id
+        and item["status"] == "BLOCKED_BY_PREVIOUS_ACTION"
+        for item in recovery
+    )
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
+    )["status"] == "PLANNED"
+
+    approval_id = runtime.approvals.issue(
+        first.action_id, True, 30, "approve prerequisite write"
+    )
+    resumed = runtime.resume_action(first.action_id)
+    assert resumed["success"] is True
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?", (first.action_id,)
+    )["status"] == "SUCCEEDED"
+
+    recovery = runtime._resume_durable_actions()
+    assert any(item.get("action_id") == second.action_id and item["success"] for item in recovery)
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
+    )["status"] == "SUCCEEDED"
