@@ -8318,15 +8318,48 @@ class LivingSystem:
         graph_id: str,
         node_id: str,
         *,
-        lease_id: str,
+        lease_id: str | None = None,
         reason: str = "agentic harness policy-bound node admission",
     ) -> dict[str, Any]:
         graph = self.agentic.load_graph(graph_id)
         if node_id not in graph.nodes:
             raise KeyError(f"unknown task node: {node_id}")
         node = graph.nodes[node_id]
-        if node.lease_id != lease_id:
-            raise PermissionError("node action binding requires the active node lease")
+        approval_gate = node.status is TaskNodeStatus.WAITING_APPROVAL and lease_id is None
+        if approval_gate:
+            lease_id = f"approval-gate:{graph_id}:{node_id}:{node.attempts}"
+            now = utc_now()
+            with self.db.transaction() as connection:
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO agentic_node_leases(
+                        lease_id,graph_id,node_id,conflict_domain,worker_id,status,
+                        acquired_at,expires_at,released_at
+                    ) VALUES (?,?,?,?,?,?,?,?,NULL)
+                    """,
+                    (
+                        lease_id, graph_id, node_id, node.conflict_domain,
+                        "owner-approval-gate", "APPROVAL_ONLY", now, now,
+                    ),
+                )
+            lease_row = {
+                "worker_id": "owner-approval-gate",
+                "status": "APPROVAL_ONLY",
+            }
+        else:
+            if not lease_id or node.lease_id != lease_id:
+                raise PermissionError(
+                    "node action binding requires a matching active lease or approval-waiting node"
+                )
+            lease_row = self.db.query_one(
+                """
+                SELECT worker_id,status FROM agentic_node_leases
+                WHERE graph_id=? AND node_id=? AND lease_id=?
+                """,
+                (graph_id, node_id, lease_id),
+            )
+            if lease_row is None or lease_row["status"] != "ACTIVE":
+                raise PermissionError("active node lease is required")
         existing = self.db.query_one(
             """
             SELECT binding_id,plan_id,action_id,status,created_at
@@ -8348,15 +8381,6 @@ class LivingSystem:
                 "created_at": existing["created_at"],
                 "direct_tool_execution": False,
             }
-        lease_row = self.db.query_one(
-            """
-            SELECT worker_id,status FROM agentic_node_leases
-            WHERE graph_id=? AND node_id=? AND lease_id=?
-            """,
-            (graph_id, node_id, lease_id),
-        )
-        if lease_row is None or lease_row["status"] != "ACTIVE":
-            raise PermissionError("active node lease is required")
         action = ActionSpec(
             tool="noop",
             arguments={
@@ -8364,7 +8388,11 @@ class LivingSystem:
                 "node_id": node_id,
                 "lease_id": lease_id,
                 "worker_id": lease_row["worker_id"],
-                "mode": "agentic_node_shadow_binding",
+                "mode": (
+                    "agentic_node_approval_gate"
+                    if approval_gate else "agentic_node_shadow_binding"
+                ),
+                "node_attempt": node.attempts,
                 "node_acceptance": list(node.acceptance),
             },
             purpose=f"Bind agentic node '{node.title}' to canonical Action",
@@ -8377,6 +8405,7 @@ class LivingSystem:
                     "graph_id": graph_id,
                     "node_id": node_id,
                     "lease_id": lease_id,
+                    "node_attempt": node.attempts,
                 }
             ),
         )
@@ -8392,7 +8421,7 @@ class LivingSystem:
             binding_status = "REJECTED"
         plan = Plan(
             rationale=(
-                "Policy-bound shadow plan for leased agentic task node; "
+                "Policy-bound shadow plan for an agentic task node; "
                 "created by LivingSystem without executing the node tool"
             ),
             actions=[action],
@@ -8401,6 +8430,8 @@ class LivingSystem:
                 f"node_id={node_id}",
                 f"lease_id={lease_id}",
                 f"worker_id={lease_row['worker_id']}",
+                f"node_attempt={node.attempts}",
+                f"approval_gate={approval_gate}",
                 f"reason={reason}",
             ],
         )
@@ -15366,6 +15397,22 @@ class LivingSystem:
         action = self._action_from_row(row)
         result = self._execute_action(action, approval_id=approval_id)
         self._refresh_plan_status(str(row["plan_id"]))
+        if result.get("success"):
+            binding = self.db.query_one(
+                """
+                SELECT graph_id,node_id,lease_id
+                FROM agentic_node_action_bindings
+                WHERE action_id=? AND status='WAITING_APPROVAL'
+                """,
+                (action_id,),
+            )
+            if binding is not None and str(binding["lease_id"]).startswith("approval-gate:"):
+                result["node_authorization"] = self.agentic.authorize_node_after_approval(
+                    str(binding["graph_id"]),
+                    str(binding["node_id"]),
+                    action_id=action_id,
+                    approval_id=str(approval_id),
+                )
         return result
 
     def resolve_unknown_action(
