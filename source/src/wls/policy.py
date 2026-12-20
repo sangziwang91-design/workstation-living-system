@@ -171,7 +171,18 @@ class PolicyEngine:
                     raise ValueError("command cwd must be a non-empty path")
                 # A command can affect its working tree. Its exact cwd is bound
                 # into the action digest and requires HIGH-risk owner approval.
-                Path(raw_cwd).expanduser().resolve(strict=True)
+                candidate_cwd = Path(raw_cwd).expanduser().resolve(strict=True)
+                secret_dir = self.config.secret_path.parent.resolve(strict=False)
+                private_roots = (
+                    self.config.db_path.parent,
+                    self.config.home_path / "logs",
+                    self.config.home_path / "snapshots",
+                )
+                if self._contained(candidate_cwd, secret_dir) or any(
+                    self._contained(candidate_cwd, root.resolve(strict=False))
+                    for root in private_roots
+                ):
+                    raise PermissionError("command cwd targets private WLS runtime state")
         if action.tool == "create_github_pull_request":
             for field in ("owner", "repo", "title", "body", "base", "head"):
                 value = action.arguments.get(field)
