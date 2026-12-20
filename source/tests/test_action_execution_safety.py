@@ -362,3 +362,58 @@ def test_durable_recovery_reconciles_plan_after_final_action_commit(tmp_path) ->
     assert runtime.db.query_one(
         "SELECT status FROM plans WHERE plan_id=?", (plan.plan_id,)
     )["status"] == "COMPLETED"
+
+
+def test_known_failed_skill_step_counts_once_while_downstream_is_blocked(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    skill = SkillDefinition(
+        name="Sequential test skill",
+        description="Has a first step and a dependent second step",
+        trigger_terms=["sequential test"],
+        steps=[
+            {"tool": "read_file", "purpose": "read prerequisite"},
+            {"tool": "write_file", "purpose": "write dependent output"},
+        ],
+        risk=RiskLevel.REVERSIBLE_WRITE,
+    )
+    runtime.skills.add(skill)
+    first = ActionSpec(
+        tool="read_file",
+        arguments={"path": str(runtime.config.sandbox_path / "missing.txt")},
+        purpose="Read missing prerequisite",
+        expected_result="File content is returned",
+        risk=RiskLevel.READ,
+        skill_id=skill.skill_id,
+        acceptance=["output contains content"],
+    )
+    second = ActionSpec(
+        tool="write_file",
+        arguments={
+            "path": str(runtime.config.sandbox_path / "dependent.txt"),
+            "content": "dependent",
+        },
+        purpose="Write dependent output",
+        expected_result="File is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        skill_id=skill.skill_id,
+        acceptance=["output contains path"],
+    )
+    plan = Plan(rationale="Second step depends on first", actions=[first, second])
+    runtime._persist_plan_and_ack_events("skill-failure-cycle", plan, [])
+    runtime.db.execute(
+        "UPDATE actions SET status='FAILED' WHERE action_id=?", (first.action_id,)
+    )
+
+    runtime._record_plan_skill_outcomes(plan.plan_id)
+    runtime._record_plan_skill_outcomes(plan.plan_id)
+
+    skill_row = runtime.db.query_one(
+        "SELECT use_count,success_rate FROM skills WHERE skill_id=?", (skill.skill_id,)
+    )
+    outcome_row = runtime.db.query_one(
+        "SELECT success FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
+        (plan.plan_id, skill.skill_id),
+    )
+    assert outcome_row["success"] == 0
+    assert skill_row["use_count"] == 1
+    assert skill_row["success_rate"] == 0.0
