@@ -654,3 +654,6 @@ Run:
 
 
 Unknown-side-effect recovery is fail-closed. A `RETRY_SAFE` resolution requires an explicit owner attestation, verification method, and evidence reference; WLS records these fields but does not independently verify the referenced external evidence. This is an accountable owner decision, not proof that no side effect occurred.
+
+
+Learning and repair confidence keep `UNKNOWN_SIDE_EFFECT` separate from `FAILED` and `REJECTED`. Unknown outcomes reduce confidence as unresolved evidence, but are not rewritten as known failures; recovery counts and unresolved counts remain separately visible.
