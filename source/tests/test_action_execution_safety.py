@@ -281,3 +281,35 @@ def test_approval_ttl_and_reason_are_bounded(tmp_path) -> None:
         action.action_id, True, 10, "owner confirms exact action"
     )
     assert approval_id
+
+
+def test_skill_success_rate_is_not_updated_by_waiting_approval(tmp_path, monkeypatch) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    recorded = []
+    monkeypatch.setattr(
+        runtime.skills,
+        "record_use",
+        lambda skill_id, success: recorded.append((skill_id, success)),
+    )
+    action = ActionSpec(
+        tool="write_file",
+        arguments={
+            "path": str(runtime.config.sandbox_path / "skill-gated.txt"),
+            "content": "pending approval",
+        },
+        purpose="Write a gated skill artifact",
+        expected_result="The artifact exists",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        skill_id="skill-unverified",
+        acceptance=["output contains path"],
+    )
+    plan = Plan(
+        rationale="The skill outcome is not known until approval and execution",
+        actions=[action],
+    )
+    runtime._persist_plan_and_ack_events("skill-gated-cycle", plan, [])
+
+    outcomes = runtime._execute_plan(plan)
+
+    assert outcomes[0]["status"] == "WAITING_APPROVAL"
+    assert recorded == []
