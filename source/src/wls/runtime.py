@@ -15425,6 +15425,38 @@ class LivingSystem:
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None:
             raise KeyError(action_id)
+        if row["status"] == ActionStatus.SUCCEEDED.value:
+            approval_id = row["approval_id"]
+            binding = self.db.query_one(
+                """
+                SELECT graph_id,node_id,lease_id
+                FROM agentic_node_action_bindings
+                WHERE action_id=? AND status='WAITING_APPROVAL'
+                """,
+                (action_id,),
+            )
+            if binding is not None and str(binding["lease_id"]).startswith("approval-gate:"):
+                authorization = self.agentic.authorize_node_after_approval(
+                    str(binding["graph_id"]),
+                    str(binding["node_id"]),
+                    action_id=action_id,
+                    approval_id=str(approval_id),
+                )
+                return {
+                    "action_id": action_id,
+                    "success": True,
+                    "status": ActionStatus.SUCCEEDED.value,
+                    "reconciled": True,
+                    "node_authorization": authorization,
+                }
+            stored = json.loads(row["result_json"] or "{}")
+            return {
+                "action_id": action_id,
+                "success": True,
+                "status": ActionStatus.SUCCEEDED.value,
+                "reused": True,
+                "result": stored,
+            }
         if row["status"] not in {
             ActionStatus.APPROVED.value,
             ActionStatus.WAITING_APPROVAL.value,
