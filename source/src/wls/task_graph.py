@@ -239,7 +239,7 @@ class TaskGraph:
         return node
 
     def snapshot(self) -> dict[str, Any]:
-        return {
+        payload = {
             "graph_id": self.graph_id,
             "intent_id": self.intent_id,
             "max_revisions": self.max_revisions,
@@ -250,15 +250,11 @@ class TaskGraph:
                 node_id: node.to_dict()
                 for node_id, node in sorted(self.nodes.items())
             },
-            "graph_digest": digest_json(
-                {
-                    "intent_id": self.intent_id,
-                    "nodes": {
-                        node_id: node.to_dict()
-                        for node_id, node in sorted(self.nodes.items())
-                    },
-                }
-            ),
+        }
+        return {
+            **payload,
+            "digest_version": 2,
+            "graph_digest": digest_json(payload),
         }
 
     @classmethod
@@ -266,10 +262,30 @@ class TaskGraph:
         nodes_payload = snapshot.get("nodes")
         if not isinstance(nodes_payload, dict) or not nodes_payload:
             raise ValueError("task graph snapshot requires a non-empty nodes object")
-        expected_digest = digest_json({
-            "intent_id": snapshot.get("intent_id"),
-            "nodes": nodes_payload,
-        })
+        digest_version = int(snapshot.get("digest_version", 1))
+        if digest_version == 2:
+            digest_payload = {
+                key: snapshot[key]
+                for key in (
+                    "graph_id",
+                    "intent_id",
+                    "max_revisions",
+                    "revision_count",
+                    "created_at",
+                    "updated_at",
+                    "nodes",
+                )
+            }
+        elif digest_version == 1:
+            # Read-only compatibility for pre-v2 persisted graphs. New writes
+            # always bind graph identity and all graph metadata.
+            digest_payload = {
+                "intent_id": snapshot.get("intent_id"),
+                "nodes": nodes_payload,
+            }
+        else:
+            raise ValueError("unsupported task graph digest version")
+        expected_digest = digest_json(digest_payload)
         if snapshot.get("graph_digest") != expected_digest:
             raise ValueError("task graph snapshot digest mismatch or missing")
         graph = cls(
