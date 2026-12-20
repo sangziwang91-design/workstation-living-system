@@ -219,12 +219,25 @@ class MemoryAttributionStore:
         }
         unresolved = {
             "UNKNOWN_SIDE_EFFECT", "WAITING_APPROVAL", "RUNNING", "PLANNED",
-            "APPROVED", "BLOCKED_BY_PREVIOUS_ACTION",
-            "BLOCKED_BY_MISSING_PLAN_ORDER", "REJECTED", "CANCELLED",
+            "APPROVED", "BLOCKED_BY_MISSING_PLAN_ORDER", "REJECTED", "CANCELLED",
         }
         if statuses & unresolved or "" in statuses:
             return None
+        failed_ids = {
+            str(item.get("action_id"))
+            for item in observed
+            if str(item.get("status", "")).strip().upper() == "FAILED"
+        }
         if "FAILED" in statuses:
+            return False
+        if any(
+            str(item.get("status", "")).strip().upper() == "BLOCKED_BY_PREVIOUS_ACTION"
+            and (
+                str(item.get("blocked_by_action_id", "")) in failed_ids
+                or bool(set(item.get("blocked_by_action_ids", [])) & failed_ids)
+            )
+            for item in observed
+        ):
             return False
         if all(
             str(item.get("status", "")).strip().upper() == "SUCCEEDED"
