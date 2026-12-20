@@ -1166,6 +1166,9 @@ class LivingSystem:
             "unrecovered_failed_or_rejected_count": confidence.get(
                 "unrecovered_failed_or_rejected_count"
             ),
+            "unknown_side_effect_count": confidence.get("unknown_side_effect_count"),
+            "unresolved_outcome_count": confidence.get("unresolved_outcome_count"),
+            "unrecovered_outcome_count": confidence.get("unrecovered_outcome_count"),
             "reason": confidence.get("reason"),
             "authority": {
                 "continuity_only": True,
@@ -3943,6 +3946,7 @@ class LivingSystem:
         recovery_count = len(recoveries)
         unresolved_outcomes = failed_or_rejected + unknown_side_effects
         unrecovered_failed_or_rejected = max(0, failed_or_rejected - recovery_count)
+        unrecovered_outcomes = max(0, unresolved_outcomes - recovery_count)
         if successes and unresolved_outcomes == 0:
             level = "outcome_supported"
             delta = 0.15
@@ -3986,6 +3990,7 @@ class LivingSystem:
             "unresolved_outcome_count": unresolved_outcomes,
             "recovery_count": recovery_count,
             "unrecovered_failed_or_rejected_count": unrecovered_failed_or_rejected,
+            "unrecovered_outcome_count": unrecovered_outcomes,
             "latest_success_action_id": latest.get("action_id") if latest else None,
             "latest_success_receipt_digest": latest.get("receipt_digest")
             if latest
