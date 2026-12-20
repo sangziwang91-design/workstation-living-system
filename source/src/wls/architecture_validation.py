@@ -4243,11 +4243,12 @@ def validate_phase2_agentic_process_auditor(home: Path) -> ArchitecturePassResul
         review_graph_id,
         worker_id="readonly-inspector",
     )[0]
-    runtime.agentic.complete_node(
+    runtime.agentic.complete_node_with_acceptance(
         review_graph_id,
         review_lease.node_id,
         lease_id=review_lease.lease_id,
         result={"status": "SUCCEEDED", "summary": "inspection result is recorded"},
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
     )
     reviewed = runtime.agentic.audit_graph_process(
         review_graph_id,
