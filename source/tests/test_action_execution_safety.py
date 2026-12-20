@@ -254,3 +254,29 @@ def test_http_get_blocks_private_literal_ips_and_unapproved_ports(tmp_path) -> N
     assert "non-global IP" in str(private_result.error)
     assert port_result.success is False
     assert "port is not allowlisted" in str(port_result.error)
+
+
+def test_approval_ttl_and_reason_are_bounded(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    action = _insert_waiting_write_action(
+        runtime, runtime.config.sandbox_path / "approval-bounds.txt", "payload"
+    )
+
+    for ttl in (0, 61, True):
+        try:
+            runtime.approvals.issue(action.action_id, True, ttl, "owner reason")
+        except ValueError as exc:
+            assert "TTL" in str(exc)
+        else:
+            raise AssertionError(f"invalid TTL was accepted: {ttl!r}")
+    try:
+        runtime.approvals.issue(action.action_id, True, 10, "")
+    except ValueError as exc:
+        assert "reason" in str(exc)
+    else:
+        raise AssertionError("empty approval rationale was accepted")
+
+    approval_id = runtime.approvals.issue(
+        action.action_id, True, 10, "owner confirms exact action"
+    )
+    assert approval_id
