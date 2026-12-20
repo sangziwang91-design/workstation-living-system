@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from wls.architecture_validation import _insert_waiting_write_action
 from wls.config import default_config
 from wls.policy import PolicyEngine
+from wls.runtime import LivingSystem
 from wls.schemas import ActionSpec, Plan, RiskLevel, SkillDefinition
 from wls.tools import ToolDefinition, ToolRegistry
-from wls.runtime import LivingSystem
-from wls.architecture_validation import _insert_waiting_write_action
 
 
 def test_tool_failure_after_reversible_side_effect_is_marked_uncertain() -> None:
