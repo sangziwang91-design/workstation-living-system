@@ -207,6 +207,88 @@ def test_http_client_uses_fixed_endpoint_and_does_not_log_key(monkeypatch):
     assert result.model_id == "remote-model"
 
 
+@pytest.mark.parametrize(
+    ("base_url", "endpoint_path", "expected_url"),
+    [
+        (
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "/chat/completions",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        ),
+        (
+            "https://api.groq.com/openai/v1",
+            "/chat/completions",
+            "https://api.groq.com/openai/v1/chat/completions",
+        ),
+        (
+            "https://openrouter.ai/api/v1",
+            "/chat/completions",
+            "https://openrouter.ai/api/v1/chat/completions",
+        ),
+        (
+            "https://api.moonshot.ai/v1",
+            "/chat/completions",
+            "https://api.moonshot.ai/v1/chat/completions",
+        ),
+        (
+            "https://api.z.ai/api/paas/v4",
+            "/chat/completions",
+            "https://api.z.ai/api/paas/v4/chat/completions",
+        ),
+    ],
+)
+def test_provider_specific_openai_compatible_endpoint_paths(
+    monkeypatch, base_url, endpoint_path, expected_url
+):
+    port = OpenAICompatibleProposalPort(
+        model_id="provider-model",
+        base_url=base_url,
+        endpoint_path=endpoint_path,
+    )
+    monkeypatch.setenv("WLS_RSI_API_KEY", "provider-secret")
+
+    class Response:
+        def __enter__(self):
+            return io.BytesIO(json.dumps({
+                "choices": [{"message": {"content": '{"files":{"agent/strategy.json":"{}"}}'}}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 9},
+            }).encode())
+
+        def __exit__(self, *_):
+            return False
+
+    def fake_open(req, *, timeout):
+        assert req.full_url == expected_url
+        assert req.get_header("Authorization") == "Bearer provider-secret"
+        return Response()
+
+    monkeypatch.setattr(port._opener, "open", fake_open)
+    result = port.propose("bounded proposal", max_output_bytes=1024)
+    assert result.model_id == "provider-model"
+    assert result.input_tokens == 7
+    assert result.output_tokens == 9
+
+
+@pytest.mark.parametrize(
+    "endpoint_path",
+    [
+        "chat/completions",
+        "//evil.example/path",
+        "/v1/../admin",
+        "/v1/%2e%2e/admin",
+        "/v1/chat/completions?redirect=https://evil.example",
+        "/v1\\\\chat/completions",
+    ],
+)
+def test_provider_endpoint_path_rejects_ambiguous_or_unsafe_paths(endpoint_path):
+    with pytest.raises(ValueError, match="safe HTTPS"):
+        OpenAICompatibleProposalPort(
+            model_id="provider-model",
+            base_url="https://api.example/v1",
+            endpoint_path=endpoint_path,
+        )
+
+
 def test_invalid_model_capability_is_rejected():
     with pytest.raises(ValueError, match="requires text"):
         RsiModelCapabilities(text_generation=False)
