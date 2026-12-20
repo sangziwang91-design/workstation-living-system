@@ -190,8 +190,26 @@ class ToolRegistry:
     def _http_get(self, arguments: dict[str, Any]) -> dict[str, Any]:
         url = str(arguments["url"])
         parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+        ):
             raise ValueError("invalid URL")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid URL port") from exc
+        if port not in {None, 80, 443}:
+            raise PermissionError("HTTP port is not allowlisted")
+        try:
+            literal_ip = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            literal_ip = None
+        if literal_ip is not None and not literal_ip.is_global:
+            raise PermissionError("private or non-global IP destinations are blocked")
         # Policy validates an explicit host field to prevent ambiguity.
         if str(arguments.get("host", "")).lower() != parsed.hostname.lower():
             raise ValueError("host argument must match URL hostname")
