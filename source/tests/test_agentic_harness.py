@@ -13,7 +13,7 @@ from wls.config import default_config
 from wls.evidence import EvidenceLedger
 from wls.db import Database
 from wls.runtime import LivingSystem
-from wls.schemas import MemoryItem, RiskLevel, TaskNodeStatus
+from wls.schemas import MemoryItem, RiskLevel, TaskNodeStatus, digest_json
 from wls.task_admission import TaskAdmissionClassifier
 from wls.task_graph import TaskGraph, TaskNode
 from wls.ui_projection import OwnerConsoleProductProjection
@@ -2051,7 +2051,7 @@ def test_task_graph_snapshot_rejects_tampering_and_missing_risk() -> None:
 
     missing_risk = json.loads(json.dumps(snapshot))
     del missing_risk["nodes"]["inspect"]["risk"]
-    missing_risk["graph_digest"] = __import__("wls.schemas", fromlist=["digest_json"]).digest_json({
+    missing_risk["graph_digest"] = digest_json({
         "intent_id": missing_risk["intent_id"],
         "nodes": missing_risk["nodes"],
     })
