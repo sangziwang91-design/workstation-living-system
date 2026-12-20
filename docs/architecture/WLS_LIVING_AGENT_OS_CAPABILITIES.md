@@ -657,3 +657,6 @@ Unknown-side-effect recovery is fail-closed. A `RETRY_SAFE` resolution requires 
 
 
 Learning and repair confidence keep `UNKNOWN_SIDE_EFFECT` separate from `FAILED` and `REJECTED`. Unknown outcomes reduce confidence as unresolved evidence, but are not rewritten as known failures; recovery counts and unresolved counts remain separately visible.
+
+
+Outcome learning is status-aware: `SUCCEEDED` and known `FAILED` actions can update skill outcomes; approval-pending, blocked, rejected, running, and `UNKNOWN_SIDE_EFFECT` outcomes do not become false skill failures or negative memory feedback. Explicit `REFUTED` prediction evidence can still weaken a memory independently of an unresolved task outcome.
