@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from wls.agentic_harness import AgenticHarness
+from wls.approval import ApprovalManager
 from wls.agentic_mailbox import AgenticFileMailbox, ResultEnvelope
 from wls.config import default_config
 from wls.evidence import EvidenceLedger
@@ -2092,3 +2093,26 @@ def test_expired_worker_lease_quarantines_graph_node_for_reconciliation(
     assert node.worker_id is None
     assert node.metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
     assert "requires reconciliation" in node.error
+
+
+def test_approval_digest_binds_acceptance_contract() -> None:
+    base = ActionSpec(
+        action_id="approval-action",
+        tool="write_file",
+        arguments={"path": "x.txt", "content": "x"},
+        purpose="Write a bounded file",
+        expected_result="The file is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
+    )
+    changed = ActionSpec(
+        action_id="approval-action",
+        tool="write_file",
+        arguments={"path": "x.txt", "content": "x"},
+        purpose="Write a bounded file",
+        expected_result="The file is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path", "output contains bytes"],
+    )
+
+    assert ApprovalManager.action_digest(base) != ApprovalManager.action_digest(changed)
