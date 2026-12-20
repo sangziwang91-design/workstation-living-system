@@ -114,3 +114,19 @@ used after the Owner has reviewed the exact data disclosure. Never use a
 free-tier provider for patient data, private Owner memory, credentials, private
 holdouts, or personal files. The default remains local-only.
 
+
+
+### Runtime-enforced limits and what they do not prove
+
+The OpenAI-compatible planner now rejects remote inference unless the provider configuration explicitly declares all of:
+
+- `privacy: external_allowed`
+- `cost_class: free`
+- `max_cost_class: free`
+- `paid: false`
+
+These are **configuration declarations**, not independent verification of a provider's billing terms, account quota, free-tier eligibility, or future pricing. WLS cannot guarantee zero spend from these fields. Confirm the provider console and billing controls before enabling the endpoint; if the free entitlement is uncertain, keep the remote provider disabled.
+
+The runtime also requires a dedicated environment variable ending in `_API_KEY`, constrains `timeout_seconds` to 0.2–180, bounds `max_input_bytes` to 1 KiB–1 MiB, bounds `max_output_tokens` to 1–8192, and rejects responses larger than 4 MiB. The defaults are 65,536 input bytes and 1,024 output tokens.
+
+Remote context egress is fail-closed for private or unclassified fields. `allow_owner_context_remote: true` is an explicit bypass, not a sanitizer or redaction mechanism; do not enable it for patient information, private memory, credentials, private files, or other sensitive data.
