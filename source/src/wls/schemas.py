@@ -332,9 +332,6 @@ class ActionSpec:
                 "tool": self.tool,
                 "arguments": self.arguments,
                 "purpose": self.purpose,
-                "expected_result": self.expected_result,
-                "risk": self.risk.value if isinstance(self.risk, RiskLevel) else str(self.risk),
-                "acceptance": list(self.acceptance),
             }
             self.idempotency_key = digest_json(stable)
 
