@@ -299,7 +299,7 @@ class OpenAICompatibleProvider(PlanningProvider):
             and (unclassified_context or self._has_private_context(context))
         ):
             raise PermissionError(
-                "private or unclassified WLS context requires explicit remote disclosure opt-in"
+                "private WLS context or unclassified WLS context requires explicit remote disclosure opt-in"
             )
         if self.remote_endpoint and (
             self.privacy != "external_allowed"
