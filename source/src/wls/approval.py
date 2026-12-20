@@ -64,6 +64,10 @@ class ApprovalManager:
             "purpose": data["purpose"],
             "expected_result": data["expected_result"],
             "risk": data["risk"],
+            "goal_id": data.get("goal_id"),
+            "skill_id": data.get("skill_id"),
+            "idempotency_key": data.get("idempotency_key"),
+            "acceptance": data.get("acceptance", []),
         }
         return digest_json(stable)
 
