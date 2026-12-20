@@ -4315,6 +4315,11 @@ class LivingSystem:
         }:
             return None
         promoted_outcome = skill_status == CandidateStatus.PROMOTED.value
+        action_plan = self.db.query_one(
+            "SELECT plan_id FROM actions WHERE action_id=?", (action.action_id,)
+        )
+        if action_plan is None:
+            return None
         status_label = "PROMOTED" if promoted_outcome else "APPROVED"
         runtime_key = (
             "patch_mission_promoted_skill_outcomes"
@@ -4356,7 +4361,7 @@ class LivingSystem:
             "created_at": utc_now(),
         }
         receipt["receipt_digest"] = digest_json(receipt)
-        self.skills.record_use(skill_id, True)
+        self.skills.record_plan_outcome(str(action_plan["plan_id"]), skill_id, True)
         updated_row = self.db.query_one(
             "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
             (skill_id,),
