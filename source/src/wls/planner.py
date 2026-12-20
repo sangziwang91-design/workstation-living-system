@@ -209,17 +209,36 @@ class OpenAICompatibleProvider(PlanningProvider):
         return path
 
     @classmethod
-    def _has_owner_context(cls, value: Any) -> bool:
-        """Conservatively detect canonical private context, including nested views."""
+    def _has_private_context(cls, value: Any) -> bool:
+        """Fail closed when a remote model would receive owner-specific state."""
+        private_fields = {
+            "workspace",
+            "goals",
+            "goal_pressure",
+            "memories",
+            "memory_retrieval",
+            "world_facts",
+            "matching_skills",
+            "self_model",
+            "relationships",
+            "drives",
+            "affect",
+            "paths",
+        }
         if isinstance(value, dict):
+            if any(
+                key in value and value[key] not in (None, [], {}, "")
+                for key in private_fields
+            ):
+                return True
             if any(
                 value.get(key) == "owner_context"
                 for key in ("memory_type", "source", "record_type")
             ):
                 return True
-            return any(cls._has_owner_context(item) for item in value.values())
+            return any(cls._has_private_context(item) for item in value.values())
         if isinstance(value, (list, tuple)):
-            return any(cls._has_owner_context(item) for item in value)
+            return any(cls._has_private_context(item) for item in value)
         return isinstance(value, str) and (
             value == "owner_context" or value.startswith("owner_context:")
         )
@@ -230,10 +249,10 @@ class OpenAICompatibleProvider(PlanningProvider):
         if (
             self.remote_endpoint
             and not self.allow_owner_context_remote
-            and self._has_owner_context(context)
+            and self._has_private_context(context)
         ):
             raise PermissionError(
-                "private WLS owner context requires explicit remote disclosure opt-in"
+                "private WLS context requires explicit remote disclosure opt-in"
             )
         api_key = os.environ.get(self.api_key_env)
         if not api_key:

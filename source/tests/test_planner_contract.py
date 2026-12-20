@@ -116,3 +116,45 @@ def test_openai_compatible_planner_keeps_default_endpoint_path() -> None:
     )
 
     assert provider.endpoint_url == "https://api.example.com/v1/chat/completions"
+
+
+def test_remote_planner_blocks_owner_specific_context_without_explicit_opt_in() -> None:
+    provider = OpenAICompatibleProvider(
+        {
+            "base_url": "https://api.example.com/v1",
+            "endpoint_path": "/chat/completions",
+            "model": "free-model",
+            "api_key_env": "WLS_TEST_MISSING_KEY",
+        }
+    )
+
+    with pytest.raises(PermissionError, match="private WLS context"):
+        provider.create_plan(
+            {
+                "cycle_id": "cycle-test",
+                "goals": [{"title": "private owner goal"}],
+                "available_tools": ["list_directory"],
+            }
+        )
+
+
+def test_remote_planner_blocks_unlabelled_owner_memory_without_explicit_opt_in() -> None:
+    provider = OpenAICompatibleProvider(
+        {
+            "base_url": "https://api.example.com/v1",
+            "model": "free-model",
+        }
+    )
+
+    with pytest.raises(PermissionError, match="private WLS context"):
+        provider.create_plan(
+            {
+                "cycle_id": "cycle-test",
+                "memories": [
+                    {
+                        "memory_type": "project_note",
+                        "content": {"summary": "private project detail"},
+                    }
+                ],
+            }
+        )

@@ -106,8 +106,11 @@ Example provider block for a Gemini-compatible endpoint:
 
 This enables the model to propose plans through the canonical Planner. It does
 not make the provider the WLS authority. Remote planning can disclose the
-serialized planning context; only use public/synthetic contexts unless the
-Owner has explicitly reviewed and authorized the exact data disclosure. Never
-use a free-tier provider for patient data, private Owner memory, credentials,
-private holdouts, or personal files. The default remains local-only.
+serialized planning context. The outbound guard fails closed when owner-specific
+fields are present, including workspace events, goals, memories, world facts,
+skills, self-model, relationships, drives, affect, and local paths. The explicit
+`allow_owner_context_remote: true` setting bypasses this guard and must only be
+used after the Owner has reviewed the exact data disclosure. Never use a
+free-tier provider for patient data, private Owner memory, credentials, private
+holdouts, or personal files. The default remains local-only.
 

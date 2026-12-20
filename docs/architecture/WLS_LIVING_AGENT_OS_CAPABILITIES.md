@@ -566,6 +566,10 @@ test prove it. The following distinctions are normative and must be preserved:
 - `OpenAICompatibleProvider` is an optional planner provider. When explicitly
   configured, it supplies proposals to the existing Planner; it does not own
   policy, approvals, execution, canonical memory, truth, or goal completion.
+  Remote planning fails closed when owner-specific runtime context is present
+  unless the Owner explicitly enables `allow_owner_context_remote`; this
+  includes goals, memories, workspace events, world facts, skills, self-model,
+  relationships, drives, affect, and local paths.
 - `AgenticHarness` persists admitted task graphs, context manifests, worker
   registrations, and leases. A lease selects/locks a worker slot; it does not
   itself spawn a worker, invoke a model, execute a tool, or prove task completion.
