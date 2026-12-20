@@ -42,12 +42,22 @@ def _planner(payload: dict) -> Planner:
     return planner
 
 
+def _valid_context() -> dict:
+    return {
+        "available_tools": ["list_directory"],
+        "memories": [],
+        "world_facts": [],
+        "goals": [],
+        "matching_skills": [],
+    }
+
+
 def test_planner_rejects_unknown_risk_instead_of_downgrading_to_read() -> None:
     payload = _valid_payload()
     payload["actions"][0]["risk"] = "UNRECOGNIZED"
 
     with pytest.raises(ValueError, match="unknown action risk"):
-        _planner(payload).plan({})
+        _planner(payload).plan(_valid_context())
 
 
 def test_planner_rejects_missing_risk_instead_of_defaulting_to_read() -> None:
@@ -55,7 +65,7 @@ def test_planner_rejects_missing_risk_instead_of_defaulting_to_read() -> None:
     del payload["actions"][0]["risk"]
 
     with pytest.raises(ValueError, match="missing required action keys"):
-        _planner(payload).plan({})
+        _planner(payload).plan(_valid_context())
 
 
 def test_planner_requires_observable_acceptance_criteria() -> None:
@@ -63,11 +73,11 @@ def test_planner_requires_observable_acceptance_criteria() -> None:
     payload["actions"][0]["acceptance"] = []
 
     with pytest.raises(ValueError, match="non-empty acceptance"):
-        _planner(payload).plan({})
+        _planner(payload).plan(_valid_context())
 
 
 def test_planner_accepts_only_explicit_risk_and_complete_action_contract() -> None:
-    plan = _planner(_valid_payload()).plan({})
+    plan = _planner(_valid_payload()).plan(_valid_context())
 
     assert len(plan.actions) == 1
     assert plan.actions[0].risk is RiskLevel.READ
@@ -207,3 +217,25 @@ def test_remote_planner_rejects_non_dedicated_api_key_environment_variable() -> 
                 "api_key_env": "GITHUB_TOKEN",
             }
         )
+
+
+def test_planner_rejects_unavailable_tools() -> None:
+    payload = _valid_payload()
+    payload["actions"][0]["tool"] = "delete_file"
+
+    with pytest.raises(ValueError, match="unavailable tool"):
+        _planner(payload).plan(_valid_context())
+
+
+def test_planner_rejects_fabricated_memory_and_world_fact_references() -> None:
+    payload = _valid_payload()
+    payload["memory_ids"] = ["memory-not-in-context"]
+
+    with pytest.raises(ValueError, match="unavailable memory IDs"):
+        _planner(payload).plan(_valid_context())
+
+    payload = _valid_payload()
+    payload["world_fact_ids"] = ["fact-not-in-context"]
+
+    with pytest.raises(ValueError, match="unavailable world fact IDs"):
+        _planner(payload).plan(_valid_context())
