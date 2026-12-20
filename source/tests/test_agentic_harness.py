@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from wls.agentic_harness import AgenticHarness
+from wls.approval import ApprovalManager
 from wls.agentic_mailbox import AgenticFileMailbox, ResultEnvelope
 from wls.config import default_config
 from wls.evidence import EvidenceLedger
 from wls.db import Database
 from wls.runtime import LivingSystem
-from wls.schemas import MemoryItem, RiskLevel, TaskNodeStatus
+from wls.schemas import ActionSpec, MemoryItem, RiskLevel, TaskNodeStatus, digest_json
 from wls.task_admission import TaskAdmissionClassifier
 from wls.task_graph import TaskGraph, TaskNode
 from wls.ui_projection import OwnerConsoleProductProjection
@@ -25,6 +26,21 @@ def _harness(tmp_path: Path) -> AgenticHarness:
     ledger = EvidenceLedger(db, tmp_path / "evidence.key")
     return AgenticHarness(db, ledger)
 
+
+
+def _complete_node_with_status(
+    harness: AgenticHarness,
+    graph_id: str,
+    node_id: str,
+    lease_id: str,
+) -> dict[str, object]:
+    return harness.complete_node_with_acceptance(
+        graph_id,
+        node_id,
+        lease_id=lease_id,
+        result={"status": "SUCCEEDED", "ok": True},
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
+    )
 
 def test_task_admission_risk_floor_cannot_be_lowered_by_model_hint() -> None:
     intent = TaskAdmissionClassifier().admit(
@@ -147,11 +163,8 @@ def test_high_risk_node_waits_for_approval_without_lease(tmp_path: Path) -> None
     graph = harness.load_graph(graph_id)
 
     assert leases[0].node_id == "plan"
-    harness.complete_node(
-        graph_id,
-        leases[0].node_id,
-        lease_id=leases[0].lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        harness, graph_id, leases[0].node_id, leases[0].lease_id
     )
     waiting = harness.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow", limit=3
@@ -335,18 +348,17 @@ def test_worker_registry_rejects_unknown_and_overrisk_workers(tmp_path: Path) ->
     low_risk_lease = harness.acquire_ready_leases(
         graph_id, worker_id="readonly-inspector", limit=1
     )[0]
-    harness.complete_node(
-        graph_id,
-        low_risk_lease.node_id,
-        lease_id=low_risk_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        harness, graph_id, low_risk_lease.node_id, low_risk_lease.lease_id
     )
-    with pytest.raises(PermissionError, match="max risk"):
-        harness.acquire_ready_leases(
-            graph_id,
-            worker_id="readonly-inspector",
-            owner_authorized_node_ids={"execute"},
-        )
+    blocked = harness.acquire_ready_leases(
+        graph_id,
+        worker_id="readonly-inspector",
+        owner_authorized_node_ids={"execute"},
+    )
+    graph = harness.load_graph(graph_id)
+    assert blocked == []
+    assert graph.nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
 
 def test_living_system_binds_leased_agentic_node_to_canonical_action(
@@ -401,21 +413,17 @@ def test_agentic_node_action_binding_preserves_owner_gate_for_high_risk(
     plan_lease = runtime.agentic.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, graph_id, plan_lease.node_id, plan_lease.lease_id
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
+    ) == []
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
-    binding = runtime.bind_agentic_node_to_action(
-        graph_id, execute_lease.node_id, lease_id=execute_lease.lease_id
-    )
+    binding = runtime.bind_agentic_node_to_action(graph_id, "execute")
 
     assert binding["action_status"] == "WAITING_APPROVAL"
     assert binding["policy_decision"]["requires_approval"] is True
@@ -446,15 +454,15 @@ def test_living_system_executes_bound_readonly_agentic_node_action(
 
     execution = runtime.execute_bound_agentic_node_action(binding["binding_id"])
 
-    assert execution["status"] == "SUCCEEDED"
+    assert execution["status"] == "SHADOW_SUCCEEDED"
     assert execution["execution_scope"] == "READ/no-side-effect shadow node action"
     graph = runtime.agentic.load_graph(graph_id)
-    assert graph.nodes[lease.node_id].status is TaskNodeStatus.SUCCEEDED
+    assert graph.nodes[lease.node_id].status is TaskNodeStatus.READY
     binding_row = runtime.db.query_one(
         "SELECT status FROM agentic_node_action_bindings WHERE binding_id=?",
         (binding["binding_id"],),
     )
-    assert binding_row["status"] == "SUCCEEDED"
+    assert binding_row["status"] == "SHADOW_SUCCEEDED"
 
 
 def test_agentic_node_acceptance_trace_completes_only_when_checks_pass(
@@ -638,7 +646,9 @@ def test_agentic_process_auditor_flags_green_nodes_without_acceptance_trace(
     review_lease = runtime.agentic.acquire_ready_leases(
         review_graph_id, worker_id="readonly-inspector"
     )[0]
-    runtime.agentic.complete_node(
+    # Simulate a legacy raw completion so the process auditor proves it detects
+    # a green node that has no independent acceptance trace.
+    runtime.agentic._complete_node_after_acceptance(
         review_graph_id,
         review_lease.node_id,
         lease_id=review_lease.lease_id,
@@ -1533,28 +1543,21 @@ def test_bound_agentic_node_action_execution_rejects_owner_gated_binding(
     plan_lease = runtime.agentic.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, graph_id, plan_lease.node_id, plan_lease.lease_id
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
-    binding = runtime.bind_agentic_node_to_action(
-        graph_id,
-        execute_lease.node_id,
-        lease_id=execute_lease.lease_id,
-    )
+    ) == []
+    binding = runtime.bind_agentic_node_to_action(graph_id, "execute")
 
     with pytest.raises(PermissionError, match="not executable"):
         runtime.execute_bound_agentic_node_action(binding["binding_id"])
 
     graph = runtime.agentic.load_graph(graph_id)
-    assert graph.nodes[execute_lease.node_id].status is TaskNodeStatus.LEASED
+    assert graph.nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
 
 def test_agentic_harness_epoch_audit_records_safety_invariants(
@@ -1681,22 +1684,15 @@ def test_agentic_harness_epoch_audit_records_safety_invariants(
     plan_lease = runtime.agentic.acquire_ready_leases(
         risky_graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        risky_graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, risky_graph_id, plan_lease.node_id, plan_lease.lease_id
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         risky_graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
-    runtime.bind_agentic_node_to_action(
-        risky_graph_id,
-        execute_lease.node_id,
-        lease_id=execute_lease.lease_id,
-    )
+    ) == []
+    runtime.bind_agentic_node_to_action(risky_graph_id, "execute")
 
     audit = runtime.record_agentic_harness_epoch_audit(
         reason="unit test agentic harness epoch audit"
@@ -1996,3 +1992,300 @@ def test_acceptance_failure_records_stage_without_fabricating_causal_target(
     )["diagnostic_ablation"]["component_hypotheses"]
     assert guide["status"] == "UNLOCALIZED"
     assert guide["component_candidates"] == []
+
+
+def test_failed_graph_node_is_retryable_and_unblocks_dependents_after_success() -> None:
+    graph = TaskGraph(intent_id="retryable-graph")
+    graph.add_nodes(
+        [
+            TaskNode("first", "First step", "executor", ["first succeeds"], max_attempts=2),
+            TaskNode(
+                "second",
+                "Second step",
+                "executor",
+                ["second succeeds"],
+                dependencies={"first"},
+            ),
+            TaskNode(
+                "third",
+                "Third step",
+                "executor",
+                ["third succeeds"],
+                dependencies={"second"},
+            ),
+        ]
+    )
+
+    graph.transition("first", TaskNodeStatus.LEASED)
+    graph.fail("first", "transient failure")
+
+    assert graph.nodes["first"].status is TaskNodeStatus.FAILED
+    assert graph.terminal() is False
+    assert graph.nodes["second"].status is TaskNodeStatus.BLOCKED
+    assert graph.nodes["third"].status is TaskNodeStatus.BLOCKED
+
+    graph.transition("first", TaskNodeStatus.READY)
+    graph.nodes["first"].error = None
+    graph.transition("first", TaskNodeStatus.LEASED)
+    graph.complete("first", {"success": True})
+
+    assert graph.nodes["first"].status is TaskNodeStatus.SUCCEEDED
+    assert graph.nodes["second"].status is TaskNodeStatus.READY
+    assert graph.nodes["third"].status is TaskNodeStatus.PENDING
+    assert graph.terminal() is False
+
+
+def test_task_graph_snapshot_rejects_tampering_and_missing_risk() -> None:
+    graph = TaskGraph(intent_id="snapshot-integrity")
+    graph.add_nodes([TaskNode("inspect", "Inspect", "executor", ["result recorded"])])
+    snapshot = graph.snapshot()
+
+    tampered = json.loads(json.dumps(snapshot))
+    tampered["nodes"]["inspect"]["title"] = "Tampered title"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        TaskGraph.from_snapshot(tampered)
+
+    tampered_identity = json.loads(json.dumps(snapshot))
+    tampered_identity["graph_id"] = "different-graph"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        TaskGraph.from_snapshot(tampered_identity)
+
+    missing_risk = json.loads(json.dumps(snapshot))
+    del missing_risk["nodes"]["inspect"]["risk"]
+    missing_risk["graph_digest"] = digest_json({
+        key: missing_risk[key]
+        for key in (
+            "graph_id", "intent_id", "max_revisions", "revision_count",
+            "created_at", "updated_at", "nodes",
+        )
+    })
+    with pytest.raises(ValueError, match="missing explicit risk"):
+        TaskGraph.from_snapshot(missing_risk)
+
+    malformed_dependencies = json.loads(json.dumps(snapshot))
+    malformed_dependencies["nodes"]["inspect"]["dependencies"] = "ab"
+    malformed_dependencies["graph_digest"] = digest_json({
+        key: malformed_dependencies[key]
+        for key in (
+            "graph_id", "intent_id", "max_revisions", "revision_count",
+            "created_at", "updated_at", "nodes",
+        )
+    })
+    with pytest.raises(ValueError, match="dependencies must be string identifiers"):
+        TaskGraph.from_snapshot(malformed_dependencies)
+
+
+def test_expired_worker_lease_quarantines_graph_node_for_reconciliation(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs in parallel",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+        model_hints={"allow_parallel": True, "domain": "RESEARCH"},
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+    harness.db.execute(
+        "UPDATE agentic_node_leases SET expires_at=? WHERE lease_id=?",
+        ("2000-01-01T00:00:00+00:00", lease.lease_id),
+    )
+
+    harness.acquire_ready_leases(graph_id, worker_id="readonly-inspector")
+
+    graph = harness.load_graph(graph_id)
+    node = graph.nodes[lease.node_id]
+    lease_row = harness.db.query_one(
+        "SELECT status FROM agentic_node_leases WHERE lease_id=?",
+        (lease.lease_id,),
+    )
+    assert lease_row["status"] == "EXPIRED"
+    assert node.status is TaskNodeStatus.FAILED
+    assert node.lease_id is None
+    assert node.worker_id is None
+    assert node.metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
+    assert "requires reconciliation" in node.error
+
+
+def test_approval_digest_binds_acceptance_contract() -> None:
+    base = ActionSpec(
+        action_id="approval-action",
+        tool="write_file",
+        arguments={"path": "x.txt", "content": "x"},
+        purpose="Write a bounded file",
+        expected_result="The file is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
+    )
+    changed = ActionSpec(
+        action_id="approval-action",
+        tool="write_file",
+        arguments={"path": "x.txt", "content": "x"},
+        purpose="Write a bounded file",
+        expected_result="The file is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path", "output contains bytes"],
+    )
+
+    assert ApprovalManager.action_digest(base) != ApprovalManager.action_digest(changed)
+
+
+def test_high_risk_node_requires_consumed_action_approval_before_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    receipt = runtime.agentic.admit_and_compile(
+        "Publish release to an external system",
+        acceptance=["owner approval is present"],
+        evidence_required=["approval receipt"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    plan_lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    )[0]
+    assert plan_lease.node_id == "plan"
+    _complete_node_with_status(
+        runtime.agentic, graph_id, "plan", plan_lease.lease_id
+    )
+
+    assert runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    ) == []
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
+
+    binding = runtime.bind_agentic_node_to_action(
+        graph_id,
+        "execute",
+        reason="create exact owner approval gate",
+    )
+    assert binding["action_status"] == "WAITING_APPROVAL"
+
+    approval_id = runtime.approvals.issue(
+        binding["action_id"], True, 30, "owner approves this exact task node"
+    )
+    authorize = runtime.agentic.authorize_node_after_approval
+
+    def interrupt_authorization(*_args, **_kwargs):
+        raise RuntimeError("simulated crash after action completion")
+
+    monkeypatch.setattr(
+        runtime.agentic, "authorize_node_after_approval", interrupt_authorization
+    )
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        runtime.resume_action(binding["action_id"])
+    assert runtime.db.query_one(
+        "SELECT status FROM actions WHERE action_id=?",
+        (binding["action_id"],),
+    )["status"] == "SUCCEEDED"
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
+
+    monkeypatch.setattr(runtime.agentic, "authorize_node_after_approval", authorize)
+    resumed = runtime.resume_action(binding["action_id"])
+
+    assert resumed["success"] is True
+    assert resumed["reconciled"] is True
+    assert resumed["node_authorization"]["approval_id"] == approval_id
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.READY
+    lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="owner-gated-executor-shadow", limit=1
+    )[0]
+    assert lease.node_id == "execute"
+
+
+def test_agentic_acceptance_cannot_pass_with_empty_check_set(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs in parallel",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+        model_hints={"allow_parallel": True, "domain": "RESEARCH"},
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+
+    report = harness.complete_node_with_acceptance(
+        graph_id,
+        lease.node_id,
+        lease_id=lease.lease_id,
+        result={"status": "SUCCEEDED"},
+        acceptance_checks=[],
+    )
+
+    assert report["acceptance_report"]["passed"] is False
+    assert report["acceptance_report"]["check_count"] == 0
+    assert harness.load_graph(graph_id).nodes[lease.node_id].status is TaskNodeStatus.FAILED
+
+
+def test_raw_agentic_completion_is_rejected_without_acceptance(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+
+    with pytest.raises(PermissionError, match="complete_node_with_acceptance"):
+        harness.complete_node(
+            graph_id,
+            lease.node_id,
+            lease_id=lease.lease_id,
+            result={"status": "SUCCEEDED"},
+        )
+
+
+def test_graph_persistence_distinguishes_success_from_blocked_terminal_state(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    succeeded = TaskGraph(intent_id="all-succeeded")
+    succeeded.add_nodes([
+        TaskNode(
+            "done", "Done", "executor", ["result accepted"],
+            status=TaskNodeStatus.SUCCEEDED,
+        )
+    ])
+    blocked = TaskGraph(intent_id="blocked")
+    blocked.add_nodes([
+        TaskNode(
+            "blocked", "Blocked", "executor", ["result accepted"],
+            status=TaskNodeStatus.BLOCKED,
+            error="dependency did not succeed",
+        )
+    ])
+
+    for graph in (succeeded, blocked):
+        harness.db.execute(
+            """
+            INSERT INTO agentic_task_graphs(
+                graph_id,intent_id,graph_json,status,created_at,updated_at
+            ) VALUES (?,?,?,?,?,?)
+            """,
+            (
+                graph.graph_id,
+                graph.intent_id,
+                json.dumps(graph.snapshot(), ensure_ascii=False, sort_keys=True),
+                "READY",
+                graph.created_at,
+                graph.updated_at,
+            ),
+        )
+        with harness.db.transaction() as connection:
+            harness._persist_graph(graph, connection)
+
+    assert harness.db.query_one(
+        "SELECT status FROM agentic_task_graphs WHERE graph_id=?",
+        (succeeded.graph_id,),
+    )["status"] == "SUCCEEDED"
+    assert harness.db.query_one(
+        "SELECT status FROM agentic_task_graphs WHERE graph_id=?",
+        (blocked.graph_id,),
+    )["status"] == "FAILED"

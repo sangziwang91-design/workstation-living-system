@@ -64,12 +64,22 @@ class ApprovalManager:
             "purpose": data["purpose"],
             "expected_result": data["expected_result"],
             "risk": data["risk"],
+            "goal_id": data.get("goal_id"),
+            "skill_id": data.get("skill_id"),
+            "idempotency_key": data.get("idempotency_key"),
+            "acceptance": data.get("acceptance", []),
         }
         return digest_json(stable)
 
     def issue(
         self, action_id: str, approve: bool, ttl_minutes: int = 30, reason: str = ""
     ) -> str:
+        if type(approve) is not bool:
+            raise ValueError("approval decision must be an explicit boolean")
+        if isinstance(ttl_minutes, bool) or not isinstance(ttl_minutes, int) or not 1 <= ttl_minutes <= 60:
+            raise ValueError("approval TTL must be an integer within 1..60 minutes")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            raise ValueError("approval reason must be non-empty and at most 500 characters")
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None:
             raise KeyError(action_id)
@@ -82,6 +92,10 @@ class ApprovalManager:
             "purpose": row["purpose"],
             "expected_result": row["expected_result"],
             "risk": row["risk"],
+            "goal_id": row["goal_id"],
+            "skill_id": row["skill_id"],
+            "idempotency_key": row["idempotency_key"],
+            "acceptance": json.loads(row["acceptance_json"]),
         }
         digest = self.action_digest(action_data)
         approval_id = new_id("approval")
@@ -162,7 +176,13 @@ class ApprovalManager:
             raise KeyError(approval_id)
         return dict(row)
 
-    def validate_and_consume(self, action: ActionSpec, approval_id: str) -> bool:
+    def validate_and_consume(
+        self,
+        action: ActionSpec,
+        approval_id: str,
+        *,
+        claim_action: bool = False,
+    ) -> bool:
         with self.db.transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
@@ -196,8 +216,19 @@ class ApprovalManager:
             if not hmac.compare_digest(expected, row["signature"]):
                 return False
             consumed_at = utc_now()
+            if claim_action:
+                claimed = connection.execute(
+                    """
+                    UPDATE actions
+                    SET status='RUNNING',started_at=?,error=NULL
+                    WHERE action_id=? AND status IN ('APPROVED','WAITING_APPROVAL') AND approval_id=?
+                    """,
+                    (consumed_at, action.action_id, approval_id),
+                ).rowcount
+                if claimed != 1:
+                    return False
             connection.execute(
-                "UPDATE approvals SET consumed_at=? WHERE approval_id=?",
+                "UPDATE approvals SET consumed_at=? WHERE approval_id=? AND consumed_at IS NULL",
                 (consumed_at, approval_id),
             )
             self.ledger.append(
@@ -205,4 +236,15 @@ class ApprovalManager:
                 {"approval_id": approval_id, "action_id": action.action_id},
                 connection,
             )
+            if claim_action:
+                self.ledger.append(
+                    "action_started",
+                    {
+                        "action_id": action.action_id,
+                        "tool": action.tool,
+                        "approval_id": approval_id,
+                        "claim": "approval consumption and RUNNING claim committed atomically",
+                    },
+                    connection,
+                )
             return True

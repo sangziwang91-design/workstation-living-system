@@ -492,17 +492,30 @@ async function resumeAction(actionId) {
 async function resolveUnknownAction(actionId) {
   const resolution = prompt("Resolution: SUCCEEDED / FAILED / CANCELLED / RETRY_SAFE", "FAILED");
   if (!resolution) return;
+  const normalized = resolution.trim().toUpperCase();
   const ownerNote = prompt("Evidence note required", "");
   if (!ownerNote || !ownerNote.trim()) {
     showToast("Evidence is required.", true);
     return;
   }
+  const evidence = { owner_note: ownerNote.trim(), source: "wls-ui" };
+  if (normalized === "RETRY_SAFE") {
+    const method = prompt("How did you verify that no side effect occurred?", "");
+    const reference = prompt("Evidence reference (log ID, state snapshot, or URI)", "");
+    const confirmation = prompt("Type VERIFIED_NO_SIDE_EFFECT to confirm", "");
+    if (!method || !method.trim() || !reference || !reference.trim()
+        || confirmation !== "VERIFIED_NO_SIDE_EFFECT") {
+      showToast("Retry requires explicit no-side-effect verification evidence.", true);
+      return;
+    }
+    evidence.no_side_effect_verified = true;
+    evidence.verification_method = method.trim();
+    evidence.evidence_ref = reference.trim();
+    evidence.verified_by = "owner";
+  }
   await api(`/api/actions/${encodeURIComponent(actionId)}/resolve`, {
     method: "POST",
-    body: JSON.stringify({
-      resolution: resolution.trim().toUpperCase(),
-      evidence: { owner_note: ownerNote.trim(), source: "wls-ui" },
-    }),
+    body: JSON.stringify({ resolution: normalized, evidence }),
   });
   showToast("Unknown side effect resolved.");
   await refreshInboxRuns();

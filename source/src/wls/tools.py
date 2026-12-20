@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -33,14 +34,27 @@ class ToolDefinition:
 
 
 class ToolRegistry:
-    def __init__(self, policy: PolicyEngine):
+    def __init__(
+        self, policy: PolicyEngine, *, execution_token: object | None = None
+    ):
         self.policy = policy
+        self._execution_token = execution_token
         self._tools: dict[str, ToolDefinition] = {}
         self.register_defaults()
 
     def register(self, definition: ToolDefinition) -> None:
         if definition.name in self._tools:
             raise ValueError(f"tool already registered: {definition.name}")
+        if definition.side_effect_class not in {
+            "none", "reversible", "external", "irreversible"
+        }:
+            raise ValueError(
+                f"unknown side-effect class for tool {definition.name}: "
+                f"{definition.side_effect_class}"
+            )
+        self.policy.register_tool_side_effect(
+            definition.name, definition.side_effect_class
+        )
         self._tools[definition.name] = definition
 
     def get(self, name: str) -> ToolDefinition:
@@ -49,11 +63,20 @@ class ToolRegistry:
         except KeyError as exc:
             raise KeyError(f"unknown tool: {name}") from exc
 
-    def execute(self, action: ActionSpec) -> ActionResult:
+    def execute(
+        self, action: ActionSpec, *, execution_token: object | None = None
+    ) -> ActionResult:
         started = utc_now()
+        handler_started = False
         try:
+            if (
+                self._execution_token is not None
+                and execution_token is not self._execution_token
+            ):
+                raise PermissionError("runtime execution capability required")
             self.policy.validate_arguments(action)
             definition = self.get(action.tool)
+            handler_started = True
             output = definition.handler(action.arguments)
             return ActionResult(
                 action_id=action.action_id,
@@ -70,8 +93,8 @@ class ToolRegistry:
                 started_at=started,
                 error=f"{type(exc).__name__}: {exc}"[:4000],
                 observed_side_effect=(
-                    self._tools[action.tool].side_effect_class
-                    in {"external", "irreversible"}
+                    handler_started
+                    and self._tools[action.tool].side_effect_class != "none"
                     if action.tool in self._tools
                     else False
                 ),
@@ -127,10 +150,11 @@ class ToolRegistry:
 
     def _read_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=True)
-        max_bytes = int(arguments.get("max_bytes", 2 * 1024 * 1024))
-        if path.stat().st_size > max_bytes:
+        max_bytes = max(1, min(10 * 1024 * 1024, int(arguments.get("max_bytes", 2 * 1024 * 1024))))
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise ValueError("file exceeds max_bytes")
-        data = path.read_bytes()
         try:
             text = data.decode(str(arguments.get("encoding", "utf-8")))
             return {"path": str(path), "text": text, "size": len(data)}
@@ -164,7 +188,7 @@ class ToolRegistry:
     def _write_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=False)
         content = str(arguments.get("content", ""))
-        max_bytes = int(arguments.get("max_bytes", 2 * 1024 * 1024))
+        max_bytes = max(1, min(10 * 1024 * 1024, int(arguments.get("max_bytes", 2 * 1024 * 1024))))
         encoded = content.encode("utf-8")
         if len(encoded) > max_bytes:
             raise ValueError("content exceeds max_bytes")
@@ -180,8 +204,26 @@ class ToolRegistry:
     def _http_get(self, arguments: dict[str, Any]) -> dict[str, Any]:
         url = str(arguments["url"])
         parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+        ):
             raise ValueError("invalid URL")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid URL port") from exc
+        if port not in {None, 80, 443}:
+            raise PermissionError("HTTP port is not allowlisted")
+        try:
+            literal_ip = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            literal_ip = None
+        if literal_ip is not None and not literal_ip.is_global:
+            raise PermissionError("private or non-global IP destinations are blocked")
         # Policy validates an explicit host field to prevent ambiguity.
         if str(arguments.get("host", "")).lower() != parsed.hostname.lower():
             raise ValueError("host argument must match URL hostname")
@@ -212,11 +254,11 @@ class ToolRegistry:
 
     def _inspect_asset(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=True)
-        max_bytes = int(arguments.get("max_bytes", 10 * 1024 * 1024))
-        stat = path.stat()
-        if stat.st_size > max_bytes:
+        max_bytes = max(1, min(20 * 1024 * 1024, int(arguments.get("max_bytes", 10 * 1024 * 1024))))
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise ValueError("asset exceeds max_bytes")
-        data = path.read_bytes()
         mime_type, encoding = mimetypes.guess_type(path.name)
         return {
             "path": str(path),
@@ -765,9 +807,12 @@ class ToolRegistry:
 
     def _emit_note(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=False)
+        body = str(arguments.get("body", ""))
+        if len(body.encode("utf-8")) > 256 * 1024:
+            raise ValueError("note body exceeds 256 KiB")
         note = {
-            "title": str(arguments.get("title", "WLS note")),
-            "body": str(arguments.get("body", "")),
+            "title": str(arguments.get("title", "WLS note"))[:256],
+            "body": body,
             "created_at": utc_now(),
         }
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -2841,9 +2841,9 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
         (failed_promoted_step["action_id"],),
     )
 
-    assert failed_promoted_outcome["status"] == "FAILED"
+    assert failed_promoted_outcome["status"] == "UNKNOWN_SIDE_EFFECT"
     assert failed_promoted_outcome["promoted_repair_skill_outcome"] is None
-    assert failed_promoted_action["status"] == "FAILED"
+    assert failed_promoted_action["status"] == "UNKNOWN_SIDE_EFFECT"
     assert (
         runtime.db.query_one(
             "SELECT use_count FROM skills WHERE skill_id=?",
@@ -2886,7 +2886,8 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
     assert "status `PROMOTED`" in eighth_plan_args["content"]
     assert "promoted outcome confidence `mixed_outcome`" in eighth_plan_args["content"]
     assert "successes `1`" in eighth_plan_args["content"]
-    assert "failed_or_rejected `2`" in eighth_plan_args["content"]
+    assert "failed_or_rejected `1`" in eighth_plan_args["content"]
+    assert "unknown_side_effects `1`" in eighth_plan_args["content"]
     assert "Promoted outcome history: level `mixed_outcome`" in eighth_plan_args["content"]
     assert "- Mode: `inspect-file`" in eighth_plan_args["content"]
     assert "- Target: `tests/test_demo.py`" in eighth_plan_args["content"]
@@ -2935,7 +2936,9 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
     assert eighth_next_args["patch_mission_approved_skill_candidate"]["executes_now"] is True
     assert eighth_confidence["level"] == "mixed_outcome"
     assert eighth_confidence["success_count"] == 1
-    assert eighth_confidence["failed_or_rejected_count"] == 2
+    assert eighth_confidence["failed_or_rejected_count"] == 1
+    assert eighth_confidence["unknown_side_effect_count"] == 1
+    assert eighth_confidence["unresolved_outcome_count"] == 2
     assert eighth_confidence["authority"]["planning_metadata_only"] is True
     assert eighth_confidence["authority"]["approval_bypass_allowed"] is False
     assert eighth_confidence["authority"]["executes_actions"] is False
@@ -3116,7 +3119,8 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
 
     assert "promoted outcome confidence `recovering_mixed_outcome`" in ninth_plan_args["content"]
     assert "successes `1`" in ninth_plan_args["content"]
-    assert "failed_or_rejected `2`" in ninth_plan_args["content"]
+    assert "failed_or_rejected `1`" in ninth_plan_args["content"]
+    assert "unknown_side_effects `1`" in ninth_plan_args["content"]
     assert "recovery_successes `1`" in ninth_plan_args["content"]
     assert "Promoted outcome history: level `recovering_mixed_outcome`" in ninth_plan_args["content"]
     assert "- Mode: `inspect-file`" in ninth_plan_args["content"]
@@ -3145,9 +3149,12 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
 
     assert ninth_confidence["level"] == "recovering_mixed_outcome"
     assert ninth_confidence["success_count"] == 1
-    assert ninth_confidence["failed_or_rejected_count"] == 2
+    assert ninth_confidence["failed_or_rejected_count"] == 1
+    assert ninth_confidence["unknown_side_effect_count"] == 1
+    assert ninth_confidence["unresolved_outcome_count"] == 2
     assert ninth_confidence["recovery_count"] == 1
-    assert ninth_confidence["unrecovered_failed_or_rejected_count"] == 1
+    assert ninth_confidence["unrecovered_failed_or_rejected_count"] == 0
+    assert ninth_confidence["unrecovered_outcome_count"] == 1
     assert (
         ninth_confidence_decision["decision"]
         == "safety_fallback_inspect_file"
@@ -3266,7 +3273,8 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
 
     assert "promoted outcome confidence `recovered_outcome_supported`" in tenth_plan_args["content"]
     assert "successes `1`" in tenth_plan_args["content"]
-    assert "failed_or_rejected `2`" in tenth_plan_args["content"]
+    assert "failed_or_rejected `1`" in tenth_plan_args["content"]
+    assert "unknown_side_effects `1`" in tenth_plan_args["content"]
     assert "recovery_successes `2`" in tenth_plan_args["content"]
     assert "Promoted outcome history: level `recovered_outcome_supported`" in tenth_plan_args["content"]
     assert "- Mode: `test`" in tenth_plan_args["content"]
@@ -3308,9 +3316,12 @@ def test_patch_mission_repeated_success_creates_repair_skill_candidate(
     ]
     assert tenth_confidence["level"] == "recovered_outcome_supported"
     assert tenth_confidence["success_count"] == 1
-    assert tenth_confidence["failed_or_rejected_count"] == 2
+    assert tenth_confidence["failed_or_rejected_count"] == 1
+    assert tenth_confidence["unknown_side_effect_count"] == 1
+    assert tenth_confidence["unresolved_outcome_count"] == 2
     assert tenth_confidence["recovery_count"] == 2
     assert tenth_confidence["unrecovered_failed_or_rejected_count"] == 0
+    assert tenth_confidence["unrecovered_outcome_count"] == 0
     assert (
         tenth_confidence_decision["decision"]
         == "outcome_supported_direct_test"

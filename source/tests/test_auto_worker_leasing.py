@@ -46,10 +46,11 @@ def test_auto_routing_selects_role_specialists_across_graph_stages(tmp_path):
             assert runtime.agentic.acquire_ready_leases_auto(
                 graph_id, owner_authorized_node_ids={ready[0].node_id},
             ) == []
-            runtime.agentic.complete_node(
+            runtime.agentic.complete_node_with_acceptance(
                 graph_id, lease[0].node_id,
                 lease_id=lease[0].lease_id,
-                result={"fixture": "node completion by test only"},
+                result={"status": "SUCCEEDED", "fixture": "node completion by test only"},
+                acceptance_checks=[{"check_id": "status", "type": "result_status"}],
             )
         graph = runtime.agentic.load_graph(graph_id)
         assert graph.terminal()
@@ -71,8 +72,10 @@ def test_auto_routing_honors_approval_gate(tmp_path):
         _register(runtime, "planner")
         _register(runtime, "executor")
         plan = runtime.agentic.acquire_ready_leases_auto(graph_id)[0]
-        runtime.agentic.complete_node(
-            graph_id, plan.node_id, lease_id=plan.lease_id, result={"plan": True},
+        runtime.agentic.complete_node_with_acceptance(
+            graph_id, plan.node_id, lease_id=plan.lease_id,
+            result={"status": "SUCCEEDED", "plan": True},
+            acceptance_checks=[{"check_id": "status", "type": "result_status"}],
         )
         assert runtime.agentic.acquire_ready_leases_auto(graph_id) == []
         graph = runtime.agentic.load_graph(graph_id)

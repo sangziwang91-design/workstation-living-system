@@ -67,6 +67,7 @@ from .schemas import (
     Plan,
     RiskLevel,
     SkillDefinition,
+    TaskNodeStatus,
     VerificationStatus,
     WorkspaceItem,
     digest_json,
@@ -112,7 +113,10 @@ class LivingSystem:
         self.approvals = ApprovalManager(
             self.db, self.ledger, config.secret_path.with_name("approval.key")
         )
-        self.tools = ToolRegistry(self.policy)
+        self._tool_execution_token = object()
+        self.tools = ToolRegistry(
+            self.policy, execution_token=self._tool_execution_token
+        )
         self.repo_explorer = RepoExplorer()
         self.evaluator = Evaluator()
         self.self_model = SelfModel(self.db, self.ledger)
@@ -1166,6 +1170,9 @@ class LivingSystem:
             "unrecovered_failed_or_rejected_count": confidence.get(
                 "unrecovered_failed_or_rejected_count"
             ),
+            "unknown_side_effect_count": confidence.get("unknown_side_effect_count"),
+            "unresolved_outcome_count": confidence.get("unresolved_outcome_count"),
+            "unrecovered_outcome_count": confidence.get("unrecovered_outcome_count"),
             "reason": confidence.get("reason"),
             "authority": {
                 "continuity_only": True,
@@ -3864,7 +3871,8 @@ class LivingSystem:
                 outcome_text = (
                     f" promoted outcome confidence `{outcome_confidence.get('level')}`; "
                     f"successes `{outcome_confidence.get('success_count')}`; "
-                    f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`;"
+                    f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`; "
+                    f"unknown_side_effects `{outcome_confidence.get('unknown_side_effect_count', 0)}`;"
                 )
             lines.append(
                 "- "
@@ -3904,6 +3912,7 @@ class LivingSystem:
                 f" Promoted outcome history: level `{outcome_confidence.get('level')}`, "
                 f"successes `{outcome_confidence.get('success_count')}`, "
                 f"failed_or_rejected `{outcome_confidence.get('failed_or_rejected_count')}`, "
+                f"unknown_side_effects `{outcome_confidence.get('unknown_side_effect_count', 0)}`, "
                 f"recovery_successes `{outcome_confidence.get('recovery_count', 0)}`; "
                 f"{outcome_confidence.get('reason')}."
             )
@@ -3934,20 +3943,25 @@ class LivingSystem:
         failed_or_rejected = self._patch_mission_promoted_skill_failed_action_count(
             skill_id
         )
+        unknown_side_effects = self._patch_mission_promoted_skill_unknown_action_count(
+            skill_id
+        )
         recoveries = self._patch_mission_promoted_skill_recovery_outcomes(skill_id)
         recovery_count = len(recoveries)
+        unresolved_outcomes = failed_or_rejected + unknown_side_effects
         unrecovered_failed_or_rejected = max(0, failed_or_rejected - recovery_count)
-        if successes and failed_or_rejected == 0:
+        unrecovered_outcomes = max(0, unresolved_outcomes - recovery_count)
+        if successes and unresolved_outcomes == 0:
             level = "outcome_supported"
             delta = 0.15
-            reason = "owner-approved promoted-skill actions have succeeded with no later failed or rejected candidates"
-        elif successes and failed_or_rejected > 0:
-            if recovery_count >= failed_or_rejected:
+            reason = "owner-approved promoted-skill actions have succeeded with no later failed, rejected, or unresolved side-effect outcomes"
+        elif successes and unresolved_outcomes > 0:
+            if recovery_count >= unresolved_outcomes:
                 level = "recovered_outcome_supported"
                 delta = 0.12
                 reason = (
                     "owner-approved fallback-restored repair successes offset the "
-                    "recorded failed or rejected promoted candidates while preserving "
+                    "recorded failed, rejected, or unresolved-side-effect promoted candidates while preserving "
                     "their evidence"
                 )
             elif recovery_count > 0:
@@ -3961,11 +3975,11 @@ class LivingSystem:
             else:
                 level = "mixed_outcome"
                 delta = 0.05
-                reason = "successful promoted-skill outcomes exist, but later failed or rejected candidates reduce confidence"
-        elif failed_or_rejected > 0:
+                reason = "successful promoted-skill outcomes exist, but later failures, rejections, or unresolved side effects reduce confidence"
+        elif unresolved_outcomes > 0:
             level = "confidence_withheld"
             delta = -0.1
-            reason = "failed or rejected promoted-skill candidates exist without successful promoted outcomes"
+            reason = "failed, rejected, or unresolved side-effect promoted-skill candidates exist without successful promoted outcomes"
         else:
             level = "no_promoted_outcome_evidence"
             delta = 0.0
@@ -3976,8 +3990,11 @@ class LivingSystem:
             "confidence_delta": delta,
             "success_count": len(successes),
             "failed_or_rejected_count": failed_or_rejected,
+            "unknown_side_effect_count": unknown_side_effects,
+            "unresolved_outcome_count": unresolved_outcomes,
             "recovery_count": recovery_count,
             "unrecovered_failed_or_rejected_count": unrecovered_failed_or_rejected,
+            "unrecovered_outcome_count": unrecovered_outcomes,
             "latest_success_action_id": latest.get("action_id") if latest else None,
             "latest_success_receipt_digest": latest.get("receipt_digest")
             if latest
@@ -3994,7 +4011,32 @@ class LivingSystem:
         rows = self.db.query_all(
             """
             SELECT arguments_json,status FROM actions
-            WHERE status IN ('FAILED','REJECTED') AND arguments_json LIKE ?
+            WHERE status IN ('FAILED','REJECTED')
+              AND arguments_json LIKE ?
+            """,
+            (f"%{skill_id}%",),
+        )
+        count = 0
+        for row in rows:
+            try:
+                arguments = json.loads(str(row["arguments_json"]))
+            except json.JSONDecodeError:
+                continue
+            metadata = arguments.get("patch_mission_approved_skill_candidate")
+            if not isinstance(metadata, dict):
+                continue
+            if metadata.get("skill_id") != skill_id:
+                continue
+            if metadata.get("skill_status") != CandidateStatus.PROMOTED.value:
+                continue
+            count += 1
+        return count
+
+    def _patch_mission_promoted_skill_unknown_action_count(self, skill_id: str) -> int:
+        rows = self.db.query_all(
+            """
+            SELECT arguments_json FROM actions
+            WHERE status='UNKNOWN_SIDE_EFFECT' AND arguments_json LIKE ?
             """,
             (f"%{skill_id}%",),
         )
@@ -4257,8 +4299,12 @@ class LivingSystem:
         metadata = action.arguments.get("patch_mission_approved_skill_candidate")
         if not isinstance(metadata, dict):
             return None
-        if not approval_id or not approval_valid or not final_success:
+        if not approval_id or not approval_valid:
             return None
+        observed_side_effect = bool(getattr(result, "observed_side_effect", False))
+        if not final_success and observed_side_effect:
+            return None
+        skill_outcome = bool(final_success)
         skill_id = str(metadata.get("skill_id") or "")
         if not skill_id:
             return None
@@ -4277,6 +4323,11 @@ class LivingSystem:
         }:
             return None
         promoted_outcome = skill_status == CandidateStatus.PROMOTED.value
+        action_plan = self.db.query_one(
+            "SELECT plan_id FROM actions WHERE action_id=?", (action.action_id,)
+        )
+        if action_plan is None:
+            return None
         status_label = "PROMOTED" if promoted_outcome else "APPROVED"
         runtime_key = (
             "patch_mission_promoted_skill_outcomes"
@@ -4303,7 +4354,7 @@ class LivingSystem:
             "candidate_type": metadata.get("candidate_type"),
             "source_action_id": metadata.get("source_action_id"),
             "source_mode": metadata.get("source_mode"),
-            "success": True,
+            "success": skill_outcome,
             "returncode": output.get("returncode") if isinstance(output, dict) else None,
             "promoted_skill_outcome": promoted_outcome,
             "promotion_executed": False,
@@ -4318,7 +4369,9 @@ class LivingSystem:
             "created_at": utc_now(),
         }
         receipt["receipt_digest"] = digest_json(receipt)
-        self.skills.record_use(skill_id, True)
+        self.skills.record_action_outcome(
+            action.action_id, str(action_plan["plan_id"]), skill_id, skill_outcome
+        )
         updated_row = self.db.query_one(
             "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
             (skill_id,),
@@ -6648,6 +6701,16 @@ class LivingSystem:
                     "recovery successes "
                     f"`{direct_confidence_decision.get('recovery_count')}`"
                 )
+            if direct_confidence_decision.get("unknown_side_effect_count") is not None:
+                parts.append(
+                    "unknown side effects "
+                    f"`{direct_confidence_decision.get('unknown_side_effect_count')}`"
+                )
+            if direct_confidence_decision.get("unrecovered_outcome_count") is not None:
+                parts.append(
+                    "unrecovered outcomes "
+                    f"`{direct_confidence_decision.get('unrecovered_outcome_count')}`"
+                )
             if (
                 direct_confidence_decision.get(
                     "unrecovered_failed_or_rejected_count"
@@ -8318,15 +8381,46 @@ class LivingSystem:
         graph_id: str,
         node_id: str,
         *,
-        lease_id: str,
+        lease_id: str | None = None,
         reason: str = "agentic harness policy-bound node admission",
     ) -> dict[str, Any]:
         graph = self.agentic.load_graph(graph_id)
         if node_id not in graph.nodes:
             raise KeyError(f"unknown task node: {node_id}")
         node = graph.nodes[node_id]
-        if node.lease_id != lease_id:
-            raise PermissionError("node action binding requires the active node lease")
+        approval_gate = node.status is TaskNodeStatus.WAITING_APPROVAL and lease_id is None
+        if approval_gate:
+            lease_id = f"approval-gate:{graph_id}:{node_id}:{node.attempts}"
+            now = utc_now()
+            with self.db.transaction() as connection:
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO agentic_node_leases(
+                        lease_id,graph_id,node_id,conflict_domain,worker_id,status,
+                        acquired_at,expires_at,released_at
+                    ) VALUES (?,?,?,?,?,?,?,?,NULL)
+                    """,
+                    (
+                        lease_id, graph_id, node_id, node.conflict_domain,
+                        "owner-approval-gate", "APPROVAL_ONLY", now, now,
+                    ),
+                )
+            lease_worker_id = "owner-approval-gate"
+        else:
+            if not lease_id or node.lease_id != lease_id:
+                raise PermissionError(
+                    "node action binding requires a matching active lease or approval-waiting node"
+                )
+            lease_row = self.db.query_one(
+                """
+                SELECT worker_id,status FROM agentic_node_leases
+                WHERE graph_id=? AND node_id=? AND lease_id=?
+                """,
+                (graph_id, node_id, lease_id),
+            )
+            if lease_row is None or lease_row["status"] != "ACTIVE":
+                raise PermissionError("active node lease is required")
+            lease_worker_id = str(lease_row["worker_id"])
         existing = self.db.query_one(
             """
             SELECT binding_id,plan_id,action_id,status,created_at
@@ -8348,23 +8442,18 @@ class LivingSystem:
                 "created_at": existing["created_at"],
                 "direct_tool_execution": False,
             }
-        lease_row = self.db.query_one(
-            """
-            SELECT worker_id,status FROM agentic_node_leases
-            WHERE graph_id=? AND node_id=? AND lease_id=?
-            """,
-            (graph_id, node_id, lease_id),
-        )
-        if lease_row is None or lease_row["status"] != "ACTIVE":
-            raise PermissionError("active node lease is required")
         action = ActionSpec(
             tool="noop",
             arguments={
                 "graph_id": graph_id,
                 "node_id": node_id,
                 "lease_id": lease_id,
-                "worker_id": lease_row["worker_id"],
-                "mode": "agentic_node_shadow_binding",
+                "worker_id": lease_worker_id,
+                "mode": (
+                    "agentic_node_approval_gate"
+                    if approval_gate else "agentic_node_shadow_binding"
+                ),
+                "node_attempt": node.attempts,
                 "node_acceptance": list(node.acceptance),
             },
             purpose=f"Bind agentic node '{node.title}' to canonical Action",
@@ -8377,6 +8466,7 @@ class LivingSystem:
                     "graph_id": graph_id,
                     "node_id": node_id,
                     "lease_id": lease_id,
+                    "node_attempt": node.attempts,
                 }
             ),
         )
@@ -8392,7 +8482,7 @@ class LivingSystem:
             binding_status = "REJECTED"
         plan = Plan(
             rationale=(
-                "Policy-bound shadow plan for leased agentic task node; "
+                "Policy-bound shadow plan for an agentic task node; "
                 "created by LivingSystem without executing the node tool"
             ),
             actions=[action],
@@ -8400,7 +8490,9 @@ class LivingSystem:
                 f"graph_id={graph_id}",
                 f"node_id={node_id}",
                 f"lease_id={lease_id}",
-                f"worker_id={lease_row['worker_id']}",
+                f"worker_id={lease_worker_id}",
+                f"node_attempt={node.attempts}",
+                f"approval_gate={approval_gate}",
                 f"reason={reason}",
             ],
         )
@@ -8533,18 +8625,16 @@ class LivingSystem:
             raise PermissionError(decision.reason)
         result = self._execute_action(action)
         if result.get("success") is True:
-            completion = self.agentic.complete_node(
+            completion = self.agentic.release_shadow_lease(
                 str(binding_row["graph_id"]),
                 str(binding_row["node_id"]),
                 lease_id=str(binding_row["lease_id"]),
-                result={
-                    "action_id": action.action_id,
-                    "binding_id": binding_id,
-                    "execution_status": result.get("status"),
-                    "output": result.get("output", {}),
-                },
+                reason=(
+                    "canonical noop shadow action succeeded; no task work "
+                    "was executed or independently accepted"
+                ),
             )
-            status = "SUCCEEDED"
+            status = "SHADOW_SUCCEEDED"
         else:
             completion = self.agentic.fail_node(
                 str(binding_row["graph_id"]),
@@ -8566,8 +8656,9 @@ class LivingSystem:
             "direct_tool_execution": True,
             "execution_scope": "READ/no-side-effect shadow node action",
             "claim_ceiling": (
-                "preflighted READ/no-side-effect bound node action only; no external "
-                "worker execution, write action, approval consumption, or live deployment"
+                "READ/no-side-effect shadow action only; graph node remains READY, "
+                "no external worker execution, task completion, write action, "
+                "approval consumption, or live deployment is inferred"
             ),
         }
         with self.db.transaction() as connection:
@@ -14545,7 +14636,7 @@ class LivingSystem:
             return []
         rows = self.db.query_all(
             """
-            SELECT a.* FROM actions a
+            SELECT a.*,p.plan_json AS parent_plan_json FROM actions a
             JOIN plans p ON p.plan_id=a.plan_id
             WHERE a.status IN ('PLANNED','APPROVED')
               AND p.status NOT IN ('COMPLETED','FAILED')
@@ -14555,15 +14646,77 @@ class LivingSystem:
         )
         outcomes: list[dict[str, Any]] = []
         touched_plans: set[str] = set()
+        status_cache: dict[str, dict[str, str]] = {}
+        order_cache: dict[str, list[str]] = {}
         for row in rows:
+            plan_id = str(row["plan_id"])
+            if plan_id not in order_cache:
+                plan_payload = json.loads(str(row["parent_plan_json"]))
+                plan_actions = plan_payload.get("actions", [])
+                order_cache[plan_id] = [
+                    str(item["action_id"])
+                    for item in plan_actions
+                    if isinstance(item, dict) and item.get("action_id")
+                ]
+                status_cache[plan_id] = {
+                    str(item["action_id"]): str(item["status"])
+                    for item in self.db.query_all(
+                        "SELECT action_id,status FROM actions WHERE plan_id=?",
+                        (plan_id,),
+                    )
+                }
+            action_id = str(row["action_id"])
+            ordered_ids = order_cache[plan_id]
+            if action_id not in ordered_ids:
+                outcomes.append(
+                    {
+                        "action_id": action_id,
+                        "success": False,
+                        "status": "BLOCKED_BY_MISSING_PLAN_ORDER",
+                        "claim_ceiling": "action is not present in its persisted plan order",
+                    }
+                )
+                continue
+            prior_ids = ordered_ids[:ordered_ids.index(action_id)]
+            incomplete_prior = [
+                prior_id
+                for prior_id in prior_ids
+                if status_cache[plan_id].get(prior_id) != ActionStatus.SUCCEEDED.value
+            ]
+            if incomplete_prior:
+                outcomes.append(
+                    {
+                        "action_id": action_id,
+                        "success": False,
+                        "status": "BLOCKED_BY_PREVIOUS_ACTION",
+                        "blocked_by_action_ids": incomplete_prior,
+                        "claim_ceiling": (
+                            "recovery preserves persisted plan order; downstream "
+                            "actions remain unexecuted until every prior action succeeds"
+                        ),
+                    }
+                )
+                continue
             action = self._action_from_row(row)
             approval_id = str(row["approval_id"]) if row["approval_id"] else None
             outcome = self._execute_action(action, approval_id=approval_id)
             outcome["recovered"] = True
             outcomes.append(outcome)
-            touched_plans.add(str(row["plan_id"]))
+            status_cache[plan_id][action_id] = str(outcome.get("status", "UNKNOWN"))
+            touched_plans.add(plan_id)
+        # Reconcile every non-terminal plan, including a crash window where
+        # the final action committed SUCCEEDED but plan status was not refreshed.
+        stale_plans = self.db.query_all(
+            """
+            SELECT DISTINCT p.plan_id
+            FROM plans p JOIN actions a ON a.plan_id=p.plan_id
+            WHERE p.status NOT IN ('COMPLETED','FAILED')
+            """
+        )
+        touched_plans.update(str(row["plan_id"]) for row in stale_plans)
         for plan_id in touched_plans:
             self._refresh_plan_status(plan_id)
+            self._record_plan_skill_outcomes(plan_id)
         return outcomes
 
     def _event_reserve_limit(self) -> int:
@@ -15178,24 +15331,109 @@ class LivingSystem:
             )
             self.cognition.attach_plan(cycle_id, plan, connection)
 
+    def _record_plan_skill_outcomes(self, plan_id: str) -> None:
+        plan_row = self.db.query_one(
+            "SELECT plan_json FROM plans WHERE plan_id=?", (plan_id,)
+        )
+        if plan_row is None:
+            return
+        plan_payload = json.loads(str(plan_row["plan_json"]))
+        plan_actions = plan_payload.get("actions", [])
+        action_rows = self.db.query_all(
+            "SELECT action_id,skill_id,status FROM actions WHERE plan_id=?",
+            (plan_id,),
+        )
+        action_state: dict[str, dict[str, str | None]] = {
+            str(row["action_id"]): {
+                "skill_id": str(row["skill_id"]) if row["skill_id"] else None,
+                "status": str(row["status"]).upper(),
+            }
+            for row in action_rows
+        }
+        blocked_reason: str | None = None
+        for item in plan_actions:
+            if not isinstance(item, dict) or not item.get("action_id"):
+                continue
+            action_id = str(item["action_id"])
+            state = action_state.get(action_id)
+            if state is None:
+                continue
+            skill_id = str(item.get("skill_id") or state["skill_id"] or "")
+            status = state["status"]
+            if skill_id and status in {
+                ActionStatus.SUCCEEDED.value, ActionStatus.FAILED.value
+            }:
+                self.skills.record_action_outcome(
+                    action_id,
+                    plan_id,
+                    skill_id,
+                    status == ActionStatus.SUCCEEDED.value,
+                )
+            if blocked_reason is None and status != ActionStatus.SUCCEEDED.value:
+                blocked_reason = status
+
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
-        skill_results: dict[str, list[bool]] = {}
+        blocked_by: str | None = None
         for action in plan.actions:
-            outcome = self._execute_action(action)
+            if blocked_by is not None:
+                outcome = {
+                    "action_id": action.action_id,
+                    "success": False,
+                    "status": "BLOCKED_BY_PREVIOUS_ACTION",
+                    "blocked_by_action_id": blocked_by,
+                    "claim_ceiling": (
+                        "conservative sequential plan order; no dependency "
+                        "graph has been declared for this action"
+                    ),
+                }
+            else:
+                outcome = self._execute_action(action)
+                if outcome.get("status") != ActionStatus.SUCCEEDED.value:
+                    blocked_by = action.action_id
             outcomes.append(outcome)
-            if action.skill_id:
-                skill_results.setdefault(action.skill_id, []).append(
-                    bool(outcome.get("success"))
-                )
-        for skill_id, results in skill_results.items():
-            self.skills.record_use(skill_id, all(results))
         self._refresh_plan_status(plan.plan_id)
+        self._record_plan_skill_outcomes(plan.plan_id)
         return outcomes
 
     def _execute_action(
         self, action: ActionSpec, approval_id: str | None = None
     ) -> dict[str, Any]:
+        current = self.db.query_one(
+            "SELECT status,result_json FROM actions WHERE action_id=?",
+            (action.action_id,),
+        )
+        if current is None:
+            raise KeyError(action.action_id)
+        if current["status"] == ActionStatus.SUCCEEDED.value:
+            stored = json.loads(current["result_json"] or "{}")
+            return {
+                "action_id": action.action_id,
+                "success": True,
+                "status": ActionStatus.SUCCEEDED.value,
+                "reused": True,
+                "evaluation": stored.get("evaluation", {}),
+                "output": stored.get("result", {}).get("output", {}),
+            }
+        if current["status"] == ActionStatus.RUNNING.value:
+            return {
+                "action_id": action.action_id,
+                "success": False,
+                "status": ActionStatus.RUNNING.value,
+                "reason": "action is already claimed by an execution attempt",
+            }
+        if current["status"] in {
+            ActionStatus.UNKNOWN_SIDE_EFFECT.value,
+            ActionStatus.FAILED.value,
+            ActionStatus.REJECTED.value,
+            ActionStatus.CANCELLED.value,
+        }:
+            return {
+                "action_id": action.action_id,
+                "success": False,
+                "status": current["status"],
+                "reason": "terminal or quarantined action cannot be replayed",
+            }
         prior = self.db.query_one(
             "SELECT result_json,action_id FROM actions WHERE idempotency_key=? AND status='SUCCEEDED' LIMIT 1",
             (action.idempotency_key,),
@@ -15234,8 +15472,12 @@ class LivingSystem:
                 "reason": reason,
             }
         approval_valid = False
+        approval_claimed = False
         if approval_id:
-            approval_valid = self.approvals.validate_and_consume(action, approval_id)
+            approval_valid = self.approvals.validate_and_consume(
+                action, approval_id, claim_action=True
+            )
+            approval_claimed = approval_valid
         decision = self.policy.decide(action, approval_valid=approval_valid)
         if not decision.allowed:
             status = (
@@ -15261,29 +15503,40 @@ class LivingSystem:
                 "status": status.value,
                 "reason": decision.reason,
             }
-        with self.db.transaction() as connection:
-            updated = connection.execute(
-                "UPDATE actions SET status='RUNNING',started_at=?,error=NULL WHERE action_id=? AND status IN ('PLANNED','APPROVED','WAITING_APPROVAL')",
-                (utc_now(), action.action_id),
-            ).rowcount
-            if not updated:
-                row = connection.execute(
-                    "SELECT status FROM actions WHERE action_id=?", (action.action_id,)
-                ).fetchone()
-                return {
-                    "action_id": action.action_id,
-                    "success": False,
-                    "status": row["status"] if row else "MISSING",
-                }
-            self.ledger.append(
-                "action_started",
-                {"action_id": action.action_id, "tool": action.tool},
-                connection,
-            )
-        result = self.tools.execute(action)
+        if not approval_claimed:
+            with self.db.transaction() as connection:
+                updated = connection.execute(
+                    "UPDATE actions SET status='RUNNING',started_at=?,error=NULL WHERE action_id=? AND status IN ('PLANNED','APPROVED','WAITING_APPROVAL')",
+                    (utc_now(), action.action_id),
+                ).rowcount
+                if not updated:
+                    row = connection.execute(
+                        "SELECT status FROM actions WHERE action_id=?", (action.action_id,)
+                    ).fetchone()
+                    return {
+                        "action_id": action.action_id,
+                        "success": False,
+                        "status": row["status"] if row else "MISSING",
+                    }
+                self.ledger.append(
+                    "action_started",
+                    {"action_id": action.action_id, "tool": action.tool},
+                    connection,
+                )
+        result = self.tools.execute(
+            action, execution_token=self._tool_execution_token
+        )
         evaluation = self.evaluator.evaluate(action, result)
         final_success = bool(evaluation["accepted"])
-        final_status = ActionStatus.SUCCEEDED if final_success else ActionStatus.FAILED
+        if final_success:
+            final_status = ActionStatus.SUCCEEDED
+        elif result.observed_side_effect:
+            # The tool may have changed the outside world even though its
+            # output failed acceptance. Quarantine instead of calling it a
+            # clean failure that a future cycle could safely replay.
+            final_status = ActionStatus.UNKNOWN_SIDE_EFFECT
+        else:
+            final_status = ActionStatus.FAILED
         payload = {"result": result.to_dict(), "evaluation": evaluation}
         with self.db.transaction() as connection:
             connection.execute(
@@ -15347,6 +15600,40 @@ class LivingSystem:
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None:
             raise KeyError(action_id)
+        if row["status"] == ActionStatus.SUCCEEDED.value:
+            self._refresh_plan_status(str(row["plan_id"]))
+            self._record_plan_skill_outcomes(str(row["plan_id"]))
+            approval_id = row["approval_id"]
+            binding = self.db.query_one(
+                """
+                SELECT graph_id,node_id,lease_id
+                FROM agentic_node_action_bindings
+                WHERE action_id=? AND status='WAITING_APPROVAL'
+                """,
+                (action_id,),
+            )
+            if binding is not None and str(binding["lease_id"]).startswith("approval-gate:"):
+                authorization = self.agentic.authorize_node_after_approval(
+                    str(binding["graph_id"]),
+                    str(binding["node_id"]),
+                    action_id=action_id,
+                    approval_id=str(approval_id),
+                )
+                return {
+                    "action_id": action_id,
+                    "success": True,
+                    "status": ActionStatus.SUCCEEDED.value,
+                    "reconciled": True,
+                    "node_authorization": authorization,
+                }
+            stored = json.loads(row["result_json"] or "{}")
+            return {
+                "action_id": action_id,
+                "success": True,
+                "status": ActionStatus.SUCCEEDED.value,
+                "reused": True,
+                "result": stored,
+            }
         if row["status"] not in {
             ActionStatus.APPROVED.value,
             ActionStatus.WAITING_APPROVAL.value,
@@ -15358,6 +15645,23 @@ class LivingSystem:
         action = self._action_from_row(row)
         result = self._execute_action(action, approval_id=approval_id)
         self._refresh_plan_status(str(row["plan_id"]))
+        self._record_plan_skill_outcomes(str(row["plan_id"]))
+        if result.get("success"):
+            binding = self.db.query_one(
+                """
+                SELECT graph_id,node_id,lease_id
+                FROM agentic_node_action_bindings
+                WHERE action_id=? AND status='WAITING_APPROVAL'
+                """,
+                (action_id,),
+            )
+            if binding is not None and str(binding["lease_id"]).startswith("approval-gate:"):
+                result["node_authorization"] = self.agentic.authorize_node_after_approval(
+                    str(binding["graph_id"]),
+                    str(binding["node_id"]),
+                    action_id=action_id,
+                    approval_id=str(approval_id),
+                )
         return result
 
     def resolve_unknown_action(
@@ -15365,6 +15669,30 @@ class LivingSystem:
     ) -> None:
         if resolution not in {"SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"}:
             raise ValueError("invalid resolution")
+        if not isinstance(evidence, dict):
+            raise ValueError("resolution evidence must be an object")
+        if resolution == "RETRY_SAFE":
+            required = ("verification_method", "evidence_ref", "verified_by")
+            if (
+                evidence.get("no_side_effect_verified") is not True
+                or any(
+                    not isinstance(evidence.get(key), str)
+                    or not evidence[key].strip()
+                    for key in required
+                )
+                or evidence.get("verified_by", "").strip().lower() != "owner"
+            ):
+                raise ValueError(
+                    "RETRY_SAFE requires no_side_effect_verified=true, "
+                    "verification_method, evidence_ref, and verified_by"
+                )
+        elif not evidence or not any(
+            isinstance(evidence.get(key), str) and evidence[key].strip()
+            for key in ("owner_note", "evidence_ref", "resolution_reason")
+        ):
+            raise ValueError(
+                "resolution evidence requires owner_note, evidence_ref, or resolution_reason"
+            )
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None or row["status"] != ActionStatus.UNKNOWN_SIDE_EFFECT.value:
             raise ValueError("action is not awaiting unknown-side-effect resolution")
@@ -15375,15 +15703,30 @@ class LivingSystem:
             status = resolution
             finished_at = utc_now()
         with self.db.transaction() as connection:
-            connection.execute(
-                "UPDATE actions SET status=?,finished_at=?,error=? WHERE action_id=?",
-                (
-                    status,
-                    finished_at,
-                    json.dumps(evidence, ensure_ascii=False),
-                    action_id,
-                ),
-            )
+            if resolution == "RETRY_SAFE":
+                connection.execute(
+                    """
+                    UPDATE actions
+                    SET status=?,started_at=NULL,finished_at=NULL,result_json=NULL,
+                        approval_id=NULL,error=?
+                    WHERE action_id=?
+                    """,
+                    (
+                        status,
+                        json.dumps(evidence, ensure_ascii=False),
+                        action_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    "UPDATE actions SET status=?,finished_at=?,error=? WHERE action_id=?",
+                    (
+                        status,
+                        finished_at,
+                        json.dumps(evidence, ensure_ascii=False),
+                        action_id,
+                    ),
+                )
             self.ledger.append(
                 "unknown_action_resolved",
                 {

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
 import json
+from typing import Any, Iterable
 
 from .db import Database
 from .evidence import EvidenceLedger
@@ -204,6 +204,63 @@ class MemoryAttributionStore:
             "memory_delta": float(trace["memory_delta"]),
         }
 
+    @staticmethod
+    def _task_success_from_outcomes(outcomes: list[dict[str, Any]]) -> bool | None:
+        observed = [
+            item
+            for item in outcomes
+            if isinstance(item, dict) and item.get("action_id")
+        ]
+        if not observed:
+            return None
+        statuses = {
+            str(item.get("status", "")).strip().upper()
+            for item in observed
+        }
+        unresolved = {
+            "UNKNOWN_SIDE_EFFECT", "WAITING_APPROVAL", "RUNNING", "PLANNED",
+            "APPROVED", "BLOCKED_BY_MISSING_PLAN_ORDER", "REJECTED", "CANCELLED",
+        }
+        if statuses & unresolved or "" in statuses:
+            return None
+        failed_ids = {
+            str(item.get("action_id"))
+            for item in observed
+            if str(item.get("status", "")).strip().upper() == "FAILED"
+        }
+        if "FAILED" in statuses:
+            return False
+        if any(
+            str(item.get("status", "")).strip().upper() == "BLOCKED_BY_PREVIOUS_ACTION"
+            and (
+                str(item.get("blocked_by_action_id", "")) in failed_ids
+                or (
+                    isinstance(item.get("blocked_by_action_ids"), list)
+                    and bool(
+                        {str(value) for value in item["blocked_by_action_ids"]}
+                        & failed_ids
+                    )
+                )
+            )
+            for item in observed
+        ):
+            return False
+        if all(
+            str(item.get("status", "")).strip().upper() == "SUCCEEDED"
+            and item.get("success") is True
+            for item in observed
+        ):
+            return True
+        return None
+
+    @staticmethod
+    def _memory_outcome_from_task_and_predictions(
+        task_success: bool | None, prediction_statuses: list[str]
+    ) -> bool | None:
+        if any(str(status).strip().upper() == "REFUTED" for status in prediction_statuses):
+            return False
+        return task_success
+
     def resolve(
         self,
         cycle_id: str,
@@ -217,12 +274,7 @@ class MemoryAttributionStore:
         )
         if row is None:
             return None
-        observed = [
-            bool(item.get("success"))
-            for item in outcomes
-            if isinstance(item, dict) and item.get("action_id")
-        ]
-        task_success = all(observed) if observed else None
+        task_success = self._task_success_from_outcomes(outcomes)
         predictions = (
             cognition_result.get("predictions", [])
             if isinstance(cognition_result, dict)
@@ -235,7 +287,10 @@ class MemoryAttributionStore:
         ]
         selected_ids = json.loads(row["selected_memory_ids_json"])
         memory_delta = float(row["memory_delta"])
-        negative_feedback = task_success is False or "REFUTED" in prediction_statuses
+        memory_outcome = self._memory_outcome_from_task_and_predictions(
+            task_success, prediction_statuses
+        )
+        negative_feedback = memory_outcome is False
         attributable = (
             bool(row["memory_changed_decision"])
             and bool(selected_ids)
@@ -250,7 +305,7 @@ class MemoryAttributionStore:
         transitions = (
             self.memory_index.record_outcome(
                 selected_ids,
-                success=task_success,
+                success=memory_outcome,
                 prediction_statuses=prediction_statuses,
                 source_ids=source_ids,
             )
@@ -259,6 +314,7 @@ class MemoryAttributionStore:
         )
         outcome = {
             "task_success": task_success,
+            "memory_outcome": memory_outcome,
             "prediction_statuses": prediction_statuses,
             "attributable": attributable,
             "attribution_threshold": MATERIAL_MEMORY_DELTA,
