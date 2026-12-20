@@ -2415,7 +2415,24 @@ class AgenticHarness:
         return graph
 
     def _persist_graph(self, graph: TaskGraph, connection: Any) -> None:
-        status = "TERMINAL" if graph.terminal() else "READY"
+        node_statuses = {node.status for node in graph.nodes.values()}
+        if graph.terminal():
+            if TaskNodeStatus.BLOCKED in node_statuses:
+                status = "FAILED"
+            elif node_statuses and node_statuses == {TaskNodeStatus.CANCELLED}:
+                status = "CANCELLED"
+            elif node_statuses and node_statuses == {TaskNodeStatus.SUCCEEDED}:
+                status = "SUCCEEDED"
+            else:
+                status = "TERMINAL"
+        elif TaskNodeStatus.WAITING_APPROVAL in node_statuses:
+            status = "WAITING_APPROVAL"
+        elif TaskNodeStatus.LEASED in node_statuses:
+            status = "RUNNING"
+        elif TaskNodeStatus.FAILED in node_statuses:
+            status = "RETRYABLE_FAILURE"
+        else:
+            status = "READY"
         connection.execute(
             """
             UPDATE agentic_task_graphs
