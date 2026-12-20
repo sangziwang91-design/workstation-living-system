@@ -130,3 +130,6 @@ These are **configuration declarations**, not independent verification of a prov
 The runtime also requires a dedicated environment variable ending in `_API_KEY`, constrains `timeout_seconds` to 0.2–180, bounds `max_input_bytes` to 1 KiB–1 MiB, bounds `max_output_tokens` to 1–8192, and rejects responses larger than 4 MiB. The defaults are 65,536 input bytes and 1,024 output tokens.
 
 Remote context egress is fail-closed for private or unclassified fields. `allow_owner_context_remote: true` is an explicit bypass, not a sanitizer or redaction mechanism; do not enable it for patient information, private memory, credentials, private files, or other sensitive data.
+
+
+The RSI model-pilot path applies the same remote disclosure/free-only declaration. Remote runs require both `--confirm-model-usage` and `--confirm-free-external`; the latter is an owner declaration, not a billing API check. Local loopback endpoints do not require the remote declaration.
