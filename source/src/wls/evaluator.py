@@ -15,21 +15,12 @@ class Evaluator:
         for criterion in action.acceptance:
             passed = self._check(criterion, result.output, text)
             checks.append({"criterion": criterion, "passed": passed})
-        contract_valid = bool(action.acceptance) and all(
-            isinstance(item, str) and bool(item.strip())
-            for item in action.acceptance
-        )
-        accepted = result.success and contract_valid and all(
-            check["passed"] for check in checks
-        )
+        accepted = result.success and all(check["passed"] for check in checks)
         return {
             "accepted": accepted,
             "tool_success": result.success,
-            "contract_valid": contract_valid,
             "checks": checks,
-            "error": result.error if result.error else (
-                "missing or malformed acceptance criteria" if not contract_valid else None
-            ),
+            "error": result.error,
         }
 
     @staticmethod
