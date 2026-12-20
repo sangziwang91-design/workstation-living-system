@@ -1543,11 +1543,8 @@ def test_bound_agentic_node_action_execution_rejects_owner_gated_binding(
     plan_lease = runtime.agentic.acquire_ready_leases(
         graph_id, worker_id="owner-gated-executor-shadow"
     )[0]
-    runtime.agentic.complete_node(
-        graph_id,
-        plan_lease.node_id,
-        lease_id=plan_lease.lease_id,
-        result={"ok": True},
+    _complete_node_with_status(
+        runtime.agentic, graph_id, plan_lease.node_id, plan_lease.lease_id
     )
     assert runtime.agentic.acquire_ready_leases(
         graph_id,
