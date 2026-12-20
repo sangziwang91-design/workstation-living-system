@@ -416,15 +416,14 @@ def test_agentic_node_action_binding_preserves_owner_gate_for_high_risk(
     _complete_node_with_status(
         runtime.agentic, graph_id, plan_lease.node_id, plan_lease.lease_id
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
+    ) == []
+    assert runtime.agentic.load_graph(graph_id).nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
-    binding = runtime.bind_agentic_node_to_action(
-        graph_id, execute_lease.node_id, lease_id=execute_lease.lease_id
-    )
+    binding = runtime.bind_agentic_node_to_action(graph_id, "execute")
 
     assert binding["action_status"] == "WAITING_APPROVAL"
     assert binding["policy_decision"]["requires_approval"] is True
@@ -455,15 +454,15 @@ def test_living_system_executes_bound_readonly_agentic_node_action(
 
     execution = runtime.execute_bound_agentic_node_action(binding["binding_id"])
 
-    assert execution["status"] == "SUCCEEDED"
+    assert execution["status"] == "SHADOW_SUCCEEDED"
     assert execution["execution_scope"] == "READ/no-side-effect shadow node action"
     graph = runtime.agentic.load_graph(graph_id)
-    assert graph.nodes[lease.node_id].status is TaskNodeStatus.SUCCEEDED
+    assert graph.nodes[lease.node_id].status is TaskNodeStatus.READY
     binding_row = runtime.db.query_one(
         "SELECT status FROM agentic_node_action_bindings WHERE binding_id=?",
         (binding["binding_id"],),
     )
-    assert binding_row["status"] == "SUCCEEDED"
+    assert binding_row["status"] == "SHADOW_SUCCEEDED"
 
 
 def test_agentic_node_acceptance_trace_completes_only_when_checks_pass(
@@ -1550,16 +1549,12 @@ def test_bound_agentic_node_action_execution_rejects_owner_gated_binding(
         lease_id=plan_lease.lease_id,
         result={"ok": True},
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
-    binding = runtime.bind_agentic_node_to_action(
-        graph_id,
-        execute_lease.node_id,
-        lease_id=execute_lease.lease_id,
-    )
+    ) == []
+    binding = runtime.bind_agentic_node_to_action(graph_id, "execute")
 
     with pytest.raises(PermissionError, match="not executable"):
         runtime.execute_bound_agentic_node_action(binding["binding_id"])
@@ -1695,16 +1690,12 @@ def test_agentic_harness_epoch_audit_records_safety_invariants(
     _complete_node_with_status(
         runtime.agentic, risky_graph_id, plan_lease.node_id, plan_lease.lease_id
     )
-    execute_lease = runtime.agentic.acquire_ready_leases(
+    assert runtime.agentic.acquire_ready_leases(
         risky_graph_id,
         worker_id="owner-gated-executor-shadow",
         owner_authorized_node_ids={"execute"},
-    )[0]
-    runtime.bind_agentic_node_to_action(
-        risky_graph_id,
-        execute_lease.node_id,
-        lease_id=execute_lease.lease_id,
-    )
+    ) == []
+    runtime.bind_agentic_node_to_action(risky_graph_id, "execute")
 
     audit = runtime.record_agentic_harness_epoch_audit(
         reason="unit test agentic harness epoch audit"
