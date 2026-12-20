@@ -136,10 +136,11 @@ class ToolRegistry:
 
     def _read_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=True)
-        max_bytes = int(arguments.get("max_bytes", 2 * 1024 * 1024))
-        if path.stat().st_size > max_bytes:
+        max_bytes = max(1, min(10 * 1024 * 1024, int(arguments.get("max_bytes", 2 * 1024 * 1024))))
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise ValueError("file exceeds max_bytes")
-        data = path.read_bytes()
         try:
             text = data.decode(str(arguments.get("encoding", "utf-8")))
             return {"path": str(path), "text": text, "size": len(data)}
@@ -173,7 +174,7 @@ class ToolRegistry:
     def _write_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=False)
         content = str(arguments.get("content", ""))
-        max_bytes = int(arguments.get("max_bytes", 2 * 1024 * 1024))
+        max_bytes = max(1, min(10 * 1024 * 1024, int(arguments.get("max_bytes", 2 * 1024 * 1024))))
         encoded = content.encode("utf-8")
         if len(encoded) > max_bytes:
             raise ValueError("content exceeds max_bytes")
@@ -221,11 +222,11 @@ class ToolRegistry:
 
     def _inspect_asset(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=True)
-        max_bytes = int(arguments.get("max_bytes", 10 * 1024 * 1024))
-        stat = path.stat()
-        if stat.st_size > max_bytes:
+        max_bytes = max(1, min(20 * 1024 * 1024, int(arguments.get("max_bytes", 10 * 1024 * 1024))))
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise ValueError("asset exceeds max_bytes")
-        data = path.read_bytes()
         mime_type, encoding = mimetypes.guess_type(path.name)
         return {
             "path": str(path),
@@ -774,9 +775,12 @@ class ToolRegistry:
 
     def _emit_note(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = Path(str(arguments["path"])).expanduser().resolve(strict=False)
+        body = str(arguments.get("body", ""))
+        if len(body.encode("utf-8")) > 256 * 1024:
+            raise ValueError("note body exceeds 256 KiB")
         note = {
-            "title": str(arguments.get("title", "WLS note")),
-            "body": str(arguments.get("body", "")),
+            "title": str(arguments.get("title", "WLS note"))[:256],
+            "body": body,
             "created_at": utc_now(),
         }
         path.parent.mkdir(parents=True, exist_ok=True)
