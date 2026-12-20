@@ -2228,3 +2228,52 @@ def test_raw_agentic_completion_is_rejected_without_acceptance(tmp_path: Path) -
             lease_id=lease.lease_id,
             result={"status": "SUCCEEDED"},
         )
+
+
+def test_graph_persistence_distinguishes_success_from_blocked_terminal_state(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    succeeded = TaskGraph(intent_id="all-succeeded")
+    succeeded.add_nodes([
+        TaskNode(
+            "done", "Done", "executor", ["result accepted"],
+            status=TaskNodeStatus.SUCCEEDED,
+        )
+    ])
+    blocked = TaskGraph(intent_id="blocked")
+    blocked.add_nodes([
+        TaskNode(
+            "blocked", "Blocked", "executor", ["result accepted"],
+            status=TaskNodeStatus.BLOCKED,
+            error="dependency did not succeed",
+        )
+    ])
+
+    for graph in (succeeded, blocked):
+        harness.db.execute(
+            """
+            INSERT INTO agentic_task_graphs(
+                graph_id,intent_id,graph_json,status,created_at,updated_at
+            ) VALUES (?,?,?,?,?,?)
+            """,
+            (
+                graph.graph_id,
+                graph.intent_id,
+                json.dumps(graph.snapshot(), ensure_ascii=False, sort_keys=True),
+                "READY",
+                graph.created_at,
+                graph.updated_at,
+            ),
+        )
+        with harness.db.transaction() as connection:
+            harness._persist_graph(graph, connection)
+
+    assert harness.db.query_one(
+        "SELECT status FROM agentic_task_graphs WHERE graph_id=?",
+        (succeeded.graph_id,),
+    )["status"] == "SUCCEEDED"
+    assert harness.db.query_one(
+        "SELECT status FROM agentic_task_graphs WHERE graph_id=?",
+        (blocked.graph_id,),
+    )["status"] == "FAILED"
