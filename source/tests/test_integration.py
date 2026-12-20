@@ -64,11 +64,12 @@ class TestAgenticHarnessIntegration:
         assert len(leases) == 1
 
         lease = leases[0]
-        result = harness.complete_node(
+        result = harness.complete_node_with_acceptance(
             graph_id=graph_id,
             node_id=lease.node_id,
             lease_id=lease.lease_id,
-            result={"status": "success", "output": "def hello(): return 'world'"},
+            result={"status": "SUCCEEDED", "output": "def hello(): return 'world'"},
+            acceptance_checks=[{"check_id": "status", "type": "result_status"}],
         )
         assert result["graph_id"] == graph_id
 
