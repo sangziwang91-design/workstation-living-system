@@ -8564,18 +8564,16 @@ class LivingSystem:
             raise PermissionError(decision.reason)
         result = self._execute_action(action)
         if result.get("success") is True:
-            completion = self.agentic.complete_node(
+            completion = self.agentic.release_shadow_lease(
                 str(binding_row["graph_id"]),
                 str(binding_row["node_id"]),
                 lease_id=str(binding_row["lease_id"]),
-                result={
-                    "action_id": action.action_id,
-                    "binding_id": binding_id,
-                    "execution_status": result.get("status"),
-                    "output": result.get("output", {}),
-                },
+                reason=(
+                    "canonical noop shadow action succeeded; no task work "
+                    "was executed or independently accepted"
+                ),
             )
-            status = "SUCCEEDED"
+            status = "SHADOW_SUCCEEDED"
         else:
             completion = self.agentic.fail_node(
                 str(binding_row["graph_id"]),
@@ -8597,8 +8595,9 @@ class LivingSystem:
             "direct_tool_execution": True,
             "execution_scope": "READ/no-side-effect shadow node action",
             "claim_ceiling": (
-                "preflighted READ/no-side-effect bound node action only; no external "
-                "worker execution, write action, approval consumption, or live deployment"
+                "READ/no-side-effect shadow action only; graph node remains READY, "
+                "no external worker execution, task completion, write action, "
+                "approval consumption, or live deployment is inferred"
             ),
         }
         with self.db.transaction() as connection:
