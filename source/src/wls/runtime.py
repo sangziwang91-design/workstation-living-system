@@ -4364,7 +4364,9 @@ class LivingSystem:
             "created_at": utc_now(),
         }
         receipt["receipt_digest"] = digest_json(receipt)
-        self._record_plan_skill_outcomes(str(action_plan["plan_id"]))
+        self.skills.record_action_outcome(
+            action.action_id, str(action_plan["plan_id"]), skill_id, True
+        )
         updated_row = self.db.query_one(
             "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
             (skill_id,),
@@ -15335,29 +15337,16 @@ class LivingSystem:
         plan_payload = json.loads(str(plan_row["plan_json"]))
         plan_actions = plan_payload.get("actions", [])
         action_rows = self.db.query_all(
-            "SELECT action_id,skill_id,status,arguments_json FROM actions WHERE plan_id=?",
+            "SELECT action_id,skill_id,status FROM actions WHERE plan_id=?",
             (plan_id,),
         )
-        action_state: dict[str, dict[str, str | None]] = {}
-        for row in action_rows:
-            skill_id = str(row["skill_id"]) if row["skill_id"] else None
-            if not skill_id:
-                try:
-                    action_arguments = json.loads(str(row["arguments_json"]))
-                except json.JSONDecodeError:
-                    action_arguments = {}
-                metadata = action_arguments.get("patch_mission_approved_skill_candidate")
-                if (
-                    isinstance(metadata, dict)
-                    and metadata.get("skill_status")
-                    in {CandidateStatus.APPROVED.value, CandidateStatus.PROMOTED.value}
-                    and isinstance(metadata.get("skill_id"), str)
-                ):
-                    skill_id = str(metadata["skill_id"])
-            action_state[str(row["action_id"])] = {
-                "skill_id": skill_id,
+        action_state: dict[str, dict[str, str | None]] = {
+            str(row["action_id"]): {
+                "skill_id": str(row["skill_id"]) if row["skill_id"] else None,
                 "status": str(row["status"]).upper(),
             }
+            for row in action_rows
+        }
         blocked_reason: str | None = None
         for item in plan_actions:
             if not isinstance(item, dict) or not item.get("action_id"):
