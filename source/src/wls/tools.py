@@ -41,6 +41,16 @@ class ToolRegistry:
     def register(self, definition: ToolDefinition) -> None:
         if definition.name in self._tools:
             raise ValueError(f"tool already registered: {definition.name}")
+        if definition.side_effect_class not in {
+            "none", "reversible", "external", "irreversible"
+        }:
+            raise ValueError(
+                f"unknown side-effect class for tool {definition.name}: "
+                f"{definition.side_effect_class}"
+            )
+        self.policy.register_tool_side_effect(
+            definition.name, definition.side_effect_class
+        )
         self._tools[definition.name] = definition
 
     def get(self, name: str) -> ToolDefinition:
