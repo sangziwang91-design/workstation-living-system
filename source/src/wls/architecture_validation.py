@@ -8239,6 +8239,7 @@ def _insert_waiting_write_action(
         purpose="Validate exact approval and receipt for a reversible sandbox write",
         expected_result="Sandbox file written only after approval",
         risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
         status=ActionStatus.WAITING_APPROVAL,
     )
     with runtime.db.transaction() as connection:
