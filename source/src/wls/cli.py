@@ -106,6 +106,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--confirm-model-usage", action="store_true",
         help="Owner explicitly authorizes a capped external model inference trial",
     )
+    rsi_risk.add_argument(
+        "--confirm-free-external", action="store_true",
+        help="Owner declares the remote endpoint is free-tier and external disclosure is permitted",
+    )
     sub.add_parser("sleep", help="Run offline memory and skill consolidation")
     sub.add_parser("verify", help="Verify database and evidence chain")
     sub.add_parser("self-check", help="Run installation and runtime self-check")
@@ -671,6 +675,10 @@ def run_rsi_risk(args: argparse.Namespace) -> int:
             base_url=args.base_url,
             endpoint_path=args.endpoint_path,
             max_output_tokens=args.max_output_tokens,
+            privacy="external_allowed" if args.confirm_free_external else "local_only",
+            cost_class="free" if args.confirm_free_external else "unknown",
+            max_cost_class="free" if args.confirm_free_external else "unknown",
+            paid=False if args.confirm_free_external else None,
         )
         session: RsiModelExperiment = runtime.bind_rsi_model_experiment(
             model_port=model,
