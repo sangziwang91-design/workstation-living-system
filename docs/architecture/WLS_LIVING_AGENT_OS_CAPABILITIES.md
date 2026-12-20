@@ -579,6 +579,12 @@ test prove it. The following distinctions are normative and must be preserved:
   `AgenticHarness` task graph. Until a tested executor bridge exists, the
   graph harness and ordinary action loop are separate execution paths and must
   not be reported as one integrated DAG runtime.
+
+ - Ordinary plan actions now use conservative sequential semantics:
+   execution stops after the first non-success outcome, and durable recovery
+   will not run a later action until every earlier action in the persisted plan
+   has succeeded. This is a safety ordering rule, not a declared dependency DAG
+   or parallel executor.
 - The G1 cross-run generation workflow uses synthetic fixtures. It proves
   checkpoint transport and state restoration for that fixture, not persistence
   of the Owner's private life state or autonomous skill gain.
