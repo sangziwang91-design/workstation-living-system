@@ -82,10 +82,21 @@ class TaskNode:
     def __post_init__(self) -> None:
         if not self.node_id.strip() or not self.title.strip() or not self.role.strip():
             raise ValueError("node_id, title, and role are required")
-        if not self.acceptance:
-            raise ValueError("task node requires acceptance criteria")
+        if not isinstance(self.acceptance, list) or not self.acceptance or any(
+            not isinstance(item, str) or not item.strip() for item in self.acceptance
+        ):
+            raise ValueError("task node requires non-empty string acceptance criteria")
+        if not isinstance(self.risk, RiskLevel):
+            try:
+                self.risk = RiskLevel(str(self.risk))
+            except ValueError as exc:
+                raise ValueError("task node risk must be explicit and valid") from exc
         if self.max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
+        if self.attempts < 0 or self.attempts > self.max_attempts:
+            raise ValueError("task node attempts must be within the configured budget")
+        if not isinstance(self.metadata, dict):
+            raise ValueError("task node metadata must be an object")
         if self.node_id in self.dependencies:
             raise ValueError("a task node cannot depend on itself")
 
@@ -103,8 +114,10 @@ class TaskNode:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> TaskNode:
         data = dict(payload)
+        if "risk" not in data:
+            raise ValueError("task node snapshot is missing explicit risk")
         data["dependencies"] = set(data.get("dependencies", []))
-        data["risk"] = RiskLevel(str(data.get("risk", RiskLevel.READ.value)))
+        data["risk"] = RiskLevel(str(data["risk"]))
         data["status"] = TaskNodeStatus(
             str(data.get("status", TaskNodeStatus.PENDING.value))
         )
@@ -250,6 +263,15 @@ class TaskGraph:
 
     @classmethod
     def from_snapshot(cls, snapshot: dict[str, Any]) -> TaskGraph:
+        nodes_payload = snapshot.get("nodes")
+        if not isinstance(nodes_payload, dict) or not nodes_payload:
+            raise ValueError("task graph snapshot requires a non-empty nodes object")
+        expected_digest = digest_json({
+            "intent_id": snapshot.get("intent_id"),
+            "nodes": nodes_payload,
+        })
+        if snapshot.get("graph_digest") != expected_digest:
+            raise ValueError("task graph snapshot digest mismatch or missing")
         graph = cls(
             graph_id=str(snapshot["graph_id"]),
             intent_id=str(snapshot["intent_id"]),
