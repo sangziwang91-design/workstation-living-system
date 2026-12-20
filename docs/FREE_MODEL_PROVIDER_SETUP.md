@@ -71,3 +71,43 @@ This review path is human-mediated and on-demand, not a background model call or
 - [ ] Candidate artifacts remain data-only and are independently scored.
 - [ ] No private owner context or private holdout is transmitted.
 - [ ] GPT-6 review, if requested, is recorded separately from model score and owner approval.
+## Core Planner endpoint configuration
+
+The same provider-neutral endpoint routing is available to the ordinary WLS
+Planner (not only the RSI pilot). The following settings are stored in the
+runtime provider configuration:
+
+- `type: openai_compatible`
+- `base_url`: provider API base URL
+- `endpoint_path`: validated absolute API path; defaults to
+  `/chat/completions`
+- `model`: exact provider model identifier
+- `api_key_env`: environment variable name holding the key
+- `privacy: external_allowed` and `max_cost_class: free` are required for a
+  remote free-tier route; the default `local_only` policy correctly rejects
+  remote inference.
+
+Example provider block for a Gemini-compatible endpoint:
+
+```json
+{
+  "type": "openai_compatible",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "endpoint_path": "/chat/completions",
+  "model": "MODEL_ID_FROM_AI_STUDIO",
+  "api_key_env": "WLS_RSI_API_KEY",
+  "privacy": "external_allowed",
+  "max_cost_class": "free",
+  "cost_class": "free",
+  "paid": false,
+  "fallback": "cognitive"
+}
+```
+
+This enables the model to propose plans through the canonical Planner. It does
+not make the provider the WLS authority. Remote planning can disclose the
+serialized planning context; only use public/synthetic contexts unless the
+Owner has explicitly reviewed and authorized the exact data disclosure. Never
+use a free-tier provider for patient data, private Owner memory, credentials,
+private holdouts, or personal files. The default remains local-only.
+

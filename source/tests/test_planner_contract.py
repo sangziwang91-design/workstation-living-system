@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import pytest
+
+from wls.config import default_config
+from wls.planner import OpenAICompatibleProvider, Planner
+from wls.schemas import RiskLevel
+
+
+class _StaticProvider:
+    def __init__(self, payload: dict):
+        self.payload = payload
+
+    def create_plan(self, context: dict) -> dict:
+        return self.payload
+
+
+def _valid_payload() -> dict:
+    return {
+        "rationale": "A bounded read-only action is supported by the supplied evidence.",
+        "actions": [
+            {
+                "tool": "list_directory",
+                "arguments": {"path": "."},
+                "purpose": "Inspect the explicitly scoped directory.",
+                "expected_result": "A bounded directory listing is returned.",
+                "risk": "READ",
+                "goal_id": None,
+                "skill_id": None,
+                "acceptance": ["output contains items"],
+            }
+        ],
+        "memory_ids": [],
+        "world_fact_ids": [],
+        "unknowns": [],
+    }
+
+
+def _planner(payload: dict) -> Planner:
+    planner = Planner.__new__(Planner)
+    planner.provider = _StaticProvider(payload)
+    return planner
+
+
+def test_planner_rejects_unknown_risk_instead_of_downgrading_to_read() -> None:
+    payload = _valid_payload()
+    payload["actions"][0]["risk"] = "UNRECOGNIZED"
+
+    with pytest.raises(ValueError, match="unknown action risk"):
+        _planner(payload).plan({})
+
+
+def test_planner_rejects_missing_risk_instead_of_defaulting_to_read() -> None:
+    payload = _valid_payload()
+    del payload["actions"][0]["risk"]
+
+    with pytest.raises(ValueError, match="missing required action keys"):
+        _planner(payload).plan({})
+
+
+def test_planner_requires_observable_acceptance_criteria() -> None:
+    payload = _valid_payload()
+    payload["actions"][0]["acceptance"] = []
+
+    with pytest.raises(ValueError, match="non-empty acceptance"):
+        _planner(payload).plan({})
+
+
+def test_planner_accepts_only_explicit_risk_and_complete_action_contract() -> None:
+    plan = _planner(_valid_payload()).plan({})
+
+    assert len(plan.actions) == 1
+    assert plan.actions[0].risk is RiskLevel.READ
+    assert plan.actions[0].acceptance == ["output contains items"]
+
+
+def test_openai_compatible_planner_supports_provider_specific_endpoint_paths() -> None:
+    provider = OpenAICompatibleProvider(
+        {
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "endpoint_path": "/chat/completions",
+            "model": "free-model",
+        }
+    )
+
+    assert provider.endpoint_url == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint_path",
+    [
+        "chat/completions",
+        "//evil.example/chat/completions",
+        "/v1/../admin",
+        "/v1//chat/completions",
+        "/v1/chat/completions?key=secret",
+        "/v1/chat/%2e%2e/admin",
+    ],
+)
+def test_openai_compatible_planner_rejects_unsafe_endpoint_paths(endpoint_path: str) -> None:
+    with pytest.raises(ValueError, match="safe absolute API path"):
+        OpenAICompatibleProvider(
+            {
+                "base_url": "https://api.example.com/v1",
+                "endpoint_path": endpoint_path,
+                "model": "test-model",
+            }
+        )
+
+
+def test_openai_compatible_planner_keeps_default_endpoint_path() -> None:
+    provider = OpenAICompatibleProvider(
+        {"base_url": "https://api.example.com/v1", "model": "test-model"}
+    )
+
+    assert provider.endpoint_url == "https://api.example.com/v1/chat/completions"

@@ -1996,3 +1996,44 @@ def test_acceptance_failure_records_stage_without_fabricating_causal_target(
     )["diagnostic_ablation"]["component_hypotheses"]
     assert guide["status"] == "UNLOCALIZED"
     assert guide["component_candidates"] == []
+
+
+def test_failed_graph_node_is_retryable_and_unblocks_dependents_after_success() -> None:
+    graph = TaskGraph(intent_id="retryable-graph")
+    graph.add_nodes(
+        [
+            TaskNode("first", "First step", "executor", ["first succeeds"], max_attempts=2),
+            TaskNode(
+                "second",
+                "Second step",
+                "executor",
+                ["second succeeds"],
+                dependencies={"first"},
+            ),
+            TaskNode(
+                "third",
+                "Third step",
+                "executor",
+                ["third succeeds"],
+                dependencies={"second"},
+            ),
+        ]
+    )
+
+    graph.transition("first", TaskNodeStatus.LEASED)
+    graph.fail("first", "transient failure")
+
+    assert graph.nodes["first"].status is TaskNodeStatus.FAILED
+    assert graph.terminal() is False
+    assert graph.nodes["second"].status is TaskNodeStatus.BLOCKED
+    assert graph.nodes["third"].status is TaskNodeStatus.BLOCKED
+
+    graph.transition("first", TaskNodeStatus.READY)
+    graph.nodes["first"].error = None
+    graph.transition("first", TaskNodeStatus.LEASED)
+    graph.complete("first", {"success": True})
+
+    assert graph.nodes["first"].status is TaskNodeStatus.SUCCEEDED
+    assert graph.nodes["second"].status is TaskNodeStatus.READY
+    assert graph.nodes["third"].status is TaskNodeStatus.PENDING
+    assert graph.terminal() is False

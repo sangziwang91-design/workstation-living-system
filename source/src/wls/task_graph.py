@@ -17,9 +17,11 @@ from .schemas import (
 from .task_admission import TaskIntent
 
 
+# FAILED is retryable while attempts remain. Only BLOCKED, CANCELLED and
+# SUCCEEDED are terminal; keeping FAILED non-terminal is essential because
+# prepare_node_retry may return a failed node to READY.
 _TERMINAL = {
     TaskNodeStatus.SUCCEEDED,
-    TaskNodeStatus.FAILED,
     TaskNodeStatus.BLOCKED,
     TaskNodeStatus.CANCELLED,
 }
@@ -275,16 +277,29 @@ class TaskGraph:
 
     def _refresh_ready(self) -> None:
         for node in self.nodes.values():
-            if node.status not in {TaskNodeStatus.PENDING, TaskNodeStatus.READY}:
+            dependency_blocked = (
+                node.status is TaskNodeStatus.BLOCKED
+                and node.error == "dependency did not succeed"
+            )
+            if node.status not in {TaskNodeStatus.PENDING, TaskNodeStatus.READY} and not dependency_blocked:
                 continue
             dependencies = [self.nodes[dep].status for dep in node.dependencies]
-            if any(status in _TERMINAL - {TaskNodeStatus.SUCCEEDED} for status in dependencies):
+            if any(
+                status in {
+                    TaskNodeStatus.FAILED,
+                    TaskNodeStatus.BLOCKED,
+                    TaskNodeStatus.CANCELLED,
+                }
+                for status in dependencies
+            ):
                 node.status = TaskNodeStatus.BLOCKED
                 node.error = "dependency did not succeed"
             elif all(status is TaskNodeStatus.SUCCEEDED for status in dependencies):
                 node.status = TaskNodeStatus.READY
+                node.error = None
             else:
                 node.status = TaskNodeStatus.PENDING
+                node.error = None
 
     def _block_dependents(self, node_id: str, reason: str) -> None:
         queue = deque([node_id])
