@@ -15669,8 +15669,8 @@ class LivingSystem:
     ) -> None:
         if resolution not in {"SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"}:
             raise ValueError("invalid resolution")
-        if not isinstance(evidence, dict) or not evidence:
-            raise ValueError("resolution requires a non-empty evidence object")
+        if not isinstance(evidence, dict):
+            raise ValueError("resolution evidence must be an object")
         if resolution == "RETRY_SAFE":
             required = ("verification_method", "evidence_ref", "verified_by")
             if (
@@ -15686,7 +15686,7 @@ class LivingSystem:
                     "RETRY_SAFE requires no_side_effect_verified=true, "
                     "verification_method, evidence_ref, and verified_by"
                 )
-        elif not any(
+        elif not evidence or not any(
             isinstance(evidence.get(key), str) and evidence[key].strip()
             for key in ("owner_note", "evidence_ref", "resolution_reason")
         ):
