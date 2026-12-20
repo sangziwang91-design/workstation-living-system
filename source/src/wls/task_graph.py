@@ -95,6 +95,12 @@ class TaskNode:
             raise ValueError("max_attempts must be >= 1")
         if self.attempts < 0 or self.attempts > self.max_attempts:
             raise ValueError("task node attempts must be within the configured budget")
+        if not isinstance(self.dependencies, (set, list, tuple)) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in self.dependencies
+        ):
+            raise ValueError("task node dependencies must be string identifiers")
+        self.dependencies = set(self.dependencies)
         if not isinstance(self.metadata, dict):
             raise ValueError("task node metadata must be an object")
         if self.node_id in self.dependencies:
@@ -116,7 +122,13 @@ class TaskNode:
         data = dict(payload)
         if "risk" not in data:
             raise ValueError("task node snapshot is missing explicit risk")
-        data["dependencies"] = set(data.get("dependencies", []))
+        dependencies = data.get("dependencies", [])
+        if not isinstance(dependencies, (list, set, tuple)) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in dependencies
+        ):
+            raise ValueError("task node snapshot dependencies must be string identifiers")
+        data["dependencies"] = set(dependencies)
         data["risk"] = RiskLevel(str(data["risk"]))
         data["status"] = TaskNodeStatus(
             str(data.get("status", TaskNodeStatus.PENDING.value))
