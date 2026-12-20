@@ -15226,6 +15226,41 @@ class LivingSystem:
     def _execute_action(
         self, action: ActionSpec, approval_id: str | None = None
     ) -> dict[str, Any]:
+        current = self.db.query_one(
+            "SELECT status,result_json FROM actions WHERE action_id=?",
+            (action.action_id,),
+        )
+        if current is None:
+            raise KeyError(action.action_id)
+        if current["status"] == ActionStatus.SUCCEEDED.value:
+            stored = json.loads(current["result_json"] or "{}")
+            return {
+                "action_id": action.action_id,
+                "success": True,
+                "status": ActionStatus.SUCCEEDED.value,
+                "reused": True,
+                "evaluation": stored.get("evaluation", {}),
+                "output": stored.get("result", {}).get("output", {}),
+            }
+        if current["status"] == ActionStatus.RUNNING.value:
+            return {
+                "action_id": action.action_id,
+                "success": False,
+                "status": ActionStatus.RUNNING.value,
+                "reason": "action is already claimed by an execution attempt",
+            }
+        if current["status"] in {
+            ActionStatus.UNKNOWN_SIDE_EFFECT.value,
+            ActionStatus.FAILED.value,
+            ActionStatus.REJECTED.value,
+            ActionStatus.CANCELLED.value,
+        }:
+            return {
+                "action_id": action.action_id,
+                "success": False,
+                "status": current["status"],
+                "reason": "terminal or quarantined action cannot be replayed",
+            }
         prior = self.db.query_one(
             "SELECT result_json,action_id FROM actions WHERE idempotency_key=? AND status='SUCCEEDED' LIMIT 1",
             (action.idempotency_key,),
@@ -15264,8 +15299,12 @@ class LivingSystem:
                 "reason": reason,
             }
         approval_valid = False
+        approval_claimed = False
         if approval_id:
-            approval_valid = self.approvals.validate_and_consume(action, approval_id)
+            approval_valid = self.approvals.validate_and_consume(
+                action, approval_id, claim_action=True
+            )
+            approval_claimed = approval_valid
         decision = self.policy.decide(action, approval_valid=approval_valid)
         if not decision.allowed:
             status = (
@@ -15291,25 +15330,26 @@ class LivingSystem:
                 "status": status.value,
                 "reason": decision.reason,
             }
-        with self.db.transaction() as connection:
-            updated = connection.execute(
-                "UPDATE actions SET status='RUNNING',started_at=?,error=NULL WHERE action_id=? AND status IN ('PLANNED','APPROVED','WAITING_APPROVAL')",
-                (utc_now(), action.action_id),
-            ).rowcount
-            if not updated:
-                row = connection.execute(
-                    "SELECT status FROM actions WHERE action_id=?", (action.action_id,)
-                ).fetchone()
-                return {
-                    "action_id": action.action_id,
-                    "success": False,
-                    "status": row["status"] if row else "MISSING",
-                }
-            self.ledger.append(
-                "action_started",
-                {"action_id": action.action_id, "tool": action.tool},
-                connection,
-            )
+        if not approval_claimed:
+            with self.db.transaction() as connection:
+                updated = connection.execute(
+                    "UPDATE actions SET status='RUNNING',started_at=?,error=NULL WHERE action_id=? AND status IN ('PLANNED','APPROVED','WAITING_APPROVAL')",
+                    (utc_now(), action.action_id),
+                ).rowcount
+                if not updated:
+                    row = connection.execute(
+                        "SELECT status FROM actions WHERE action_id=?", (action.action_id,)
+                    ).fetchone()
+                    return {
+                        "action_id": action.action_id,
+                        "success": False,
+                        "status": row["status"] if row else "MISSING",
+                    }
+                self.ledger.append(
+                    "action_started",
+                    {"action_id": action.action_id, "tool": action.tool},
+                    connection,
+                )
         result = self.tools.execute(action)
         evaluation = self.evaluator.evaluate(action, result)
         final_success = bool(evaluation["accepted"])
