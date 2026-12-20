@@ -2045,11 +2045,19 @@ def test_task_graph_snapshot_rejects_tampering_and_missing_risk() -> None:
     with pytest.raises(ValueError, match="digest mismatch"):
         TaskGraph.from_snapshot(tampered)
 
+    tampered_identity = json.loads(json.dumps(snapshot))
+    tampered_identity["graph_id"] = "different-graph"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        TaskGraph.from_snapshot(tampered_identity)
+
     missing_risk = json.loads(json.dumps(snapshot))
     del missing_risk["nodes"]["inspect"]["risk"]
     missing_risk["graph_digest"] = digest_json({
-        "intent_id": missing_risk["intent_id"],
-        "nodes": missing_risk["nodes"],
+        key: missing_risk[key]
+        for key in (
+            "graph_id", "intent_id", "max_revisions", "revision_count",
+            "created_at", "updated_at", "nodes",
+        )
     })
     with pytest.raises(ValueError, match="missing explicit risk"):
         TaskGraph.from_snapshot(missing_risk)
