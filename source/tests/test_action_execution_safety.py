@@ -181,7 +181,7 @@ def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) 
     )["status"] == "SUCCEEDED"
 
 
-def test_run_command_working_directory_is_confined_to_write_roots(tmp_path) -> None:
+def test_run_command_cwd_is_bound_to_high_risk_owner_approval(tmp_path) -> None:
     config = default_config(tmp_path / "home")
     config.tool_policy["allowed_commands"] = ["python"]
     policy = PolicyEngine(config)
@@ -194,12 +194,13 @@ def test_run_command_working_directory_is_confined_to_write_roots(tmp_path) -> N
         acceptance=["output returncode is zero"],
     )
 
-    try:
-        policy.validate_arguments(action)
-    except PermissionError as exc:
-        assert "outside allowed_write_roots" in str(exc)
-    else:
-        raise AssertionError("command cwd outside allowed roots was accepted")
+    policy.validate_arguments(action)
+    decision = policy.decide(action)
+    approved = policy.decide(action, approval_valid=True)
+
+    assert decision.allowed is False
+    assert decision.requires_approval is True
+    assert approved.allowed is True
 
 
 def test_write_file_hard_byte_cap_cannot_be_overridden_by_model_argument(tmp_path) -> None:
