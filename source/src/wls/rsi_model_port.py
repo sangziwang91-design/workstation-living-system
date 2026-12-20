@@ -343,6 +343,10 @@ class OpenAICompatibleProposalPort:
         endpoint_path: str = "/v1/chat/completions",
         timeout_seconds: float = 45,
         max_output_tokens: int = 1024,
+        privacy: str = "local_only",
+        cost_class: str = "unknown",
+        max_cost_class: str = "unknown",
+        paid: bool | None = None,
     ) -> None:
         uri = parse.urlsplit(base_url)
         safe_base_path = (
@@ -366,9 +370,22 @@ class OpenAICompatibleProposalPort:
             or not safe_endpoint_path
         ):
             raise ValueError("base_url and endpoint_path must use safe HTTPS or loopback HTTP API paths without credentials")
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", api_key_env):
-            raise ValueError("invalid credential environment variable")
-        if not model_id.strip() or not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or timeout_seconds > 180:
+        remote_endpoint = bool(uri.hostname and uri.hostname not in {
+            "127.0.0.1", "localhost", "::1",
+        })
+        if remote_endpoint and (
+            privacy != "external_allowed"
+            or cost_class != "free"
+            or max_cost_class != "free"
+            or paid is not False
+        ):
+            raise PermissionError(
+                "remote RSI proposals require explicit external_allowed privacy "
+                "and a declared free-only cost ceiling"
+            )
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,70}_API_KEY", api_key_env):
+            raise ValueError("credential environment variable must be a dedicated *_API_KEY secret")
+        if not model_id.strip() or len(model_id) > 160 or not math.isfinite(timeout_seconds) or timeout_seconds < 0.2 or timeout_seconds > 180:
             raise ValueError("invalid model or timeout")
         if not 1 <= max_output_tokens <= 8192:
             raise ValueError("invalid per-call token limit")
