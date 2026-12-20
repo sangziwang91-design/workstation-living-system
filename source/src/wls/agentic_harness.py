@@ -180,8 +180,8 @@ class AgenticHarness:
                     break
                 if node.conflict_domain in active_domains:
                     continue
-                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and (
-                    node.node_id not in authorized
+                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and not (
+                    self._has_approved_action_binding(connection, graph_id, node)
                 ):
                     graph.transition(node.node_id, TaskNodeStatus.WAITING_APPROVAL)
                     self.ledger.append(
@@ -250,8 +250,8 @@ class AgenticHarness:
                     break
                 if node.conflict_domain in active_domains:
                     continue
-                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and (
-                    node.node_id not in authorized
+                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and not (
+                    self._has_approved_action_binding(connection, graph_id, node)
                 ):
                     graph.transition(node.node_id, TaskNodeStatus.WAITING_APPROVAL)
                     self.ledger.append(
@@ -2366,6 +2366,107 @@ class AgenticHarness:
         if row is None:
             raise PermissionError("active node lease is required")
         return row
+
+    def _has_approved_action_binding(
+        self, connection: Any, graph_id: str, node: TaskNode
+    ) -> bool:
+        rows = connection.execute(
+            """
+            SELECT a.arguments_json
+            FROM agentic_node_action_bindings b
+            JOIN actions a ON a.action_id=b.action_id
+            JOIN approvals p ON p.approval_id=a.approval_id
+            WHERE b.graph_id=? AND b.node_id=? AND b.status='AUTHORIZED'
+              AND a.status='SUCCEEDED' AND p.decision='APPROVE'
+              AND p.consumed_at IS NOT NULL
+            ORDER BY b.created_at DESC
+            """,
+            (graph_id, node.node_id),
+        ).fetchall()
+        for row in rows:
+            try:
+                arguments = json.loads(str(row["arguments_json"]))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if (
+                arguments.get("graph_id") == graph_id
+                and arguments.get("node_id") == node.node_id
+                and arguments.get("node_attempt") == node.attempts
+                and arguments.get("node_acceptance") == list(node.acceptance)
+            ):
+                return True
+        return False
+
+    def authorize_node_after_approval(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        action_id: str,
+        approval_id: str,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            node = graph.nodes.get(node_id)
+            if node is None:
+                raise KeyError(f"unknown task node: {node_id}")
+            if node.status is not TaskNodeStatus.WAITING_APPROVAL:
+                raise ValueError("node is not waiting for owner approval")
+            row = connection.execute(
+                """
+                SELECT b.lease_id,b.status AS binding_status,
+                       a.status AS action_status,a.approval_id,a.risk,a.arguments_json,
+                       p.decision,p.consumed_at
+                FROM agentic_node_action_bindings b
+                JOIN actions a ON a.action_id=b.action_id
+                JOIN approvals p ON p.approval_id=a.approval_id
+                WHERE b.graph_id=? AND b.node_id=? AND b.action_id=?
+                """,
+                (graph_id, node_id, action_id),
+            ).fetchone()
+            if (
+                row is None
+                or row["binding_status"] != "WAITING_APPROVAL"
+                or row["action_status"] != "SUCCEEDED"
+                or row["approval_id"] != approval_id
+                or row["decision"] != "APPROVE"
+                or row["consumed_at"] is None
+                or row["risk"] != node.risk.value
+            ):
+                raise PermissionError("a consumed exact-action approval is required")
+            arguments = json.loads(str(row["arguments_json"]))
+            if (
+                arguments.get("graph_id") != graph_id
+                or arguments.get("node_id") != node_id
+                or arguments.get("node_attempt") != node.attempts
+                or arguments.get("node_acceptance") != list(node.acceptance)
+            ):
+                raise PermissionError("approval does not match the current node contract")
+            graph.transition(node_id, TaskNodeStatus.READY)
+            connection.execute(
+                "UPDATE agentic_node_action_bindings SET status='AUTHORIZED' WHERE action_id=?",
+                (action_id,),
+            )
+            connection.execute(
+                """
+                UPDATE agentic_node_leases
+                SET status='RELEASED',released_at=?
+                WHERE lease_id=? AND status='APPROVAL_ONLY'
+                """,
+                (utc_now(), row["lease_id"]),
+            )
+            self._persist_graph(graph, connection)
+            payload = {
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "action_id": action_id,
+                "approval_id": approval_id,
+                "new_status": node.status.value,
+                "attempt": node.attempts,
+                "claim_ceiling": "exact consumed approval released the node to READY; no worker lease or execution is implied",
+            }
+            self.ledger.append("agentic_node_owner_approval_released", payload, connection)
+            return payload
 
     def _expire_leases(self, connection: Any, now: str) -> None:
         expired = connection.execute(
