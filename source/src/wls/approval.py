@@ -215,7 +215,7 @@ class ApprovalManager:
                     """
                     UPDATE actions
                     SET status='RUNNING',started_at=?,error=NULL
-                    WHERE action_id=? AND status='APPROVED' AND approval_id=?
+                    WHERE action_id=? AND status IN ('APPROVED','WAITING_APPROVAL') AND approval_id=?
                     """,
                     (consumed_at, action.action_id, approval_id),
                 ).rowcount
