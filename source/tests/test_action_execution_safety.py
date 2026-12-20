@@ -175,7 +175,7 @@ def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) 
     )["status"] == "SUCCEEDED"
 
     recovery = runtime._resume_durable_actions()
-    assert any(item.get("action_id") == second.action_id and item["success"] for item in recovery)
+    assert any(item.get("action_id") == second.action_id and item["success"] for item in recovery), recovery
     assert runtime.db.query_one(
         "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
     )["status"] == "SUCCEEDED"
