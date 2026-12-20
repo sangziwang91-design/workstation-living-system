@@ -1557,7 +1557,7 @@ def test_bound_agentic_node_action_execution_rejects_owner_gated_binding(
         runtime.execute_bound_agentic_node_action(binding["binding_id"])
 
     graph = runtime.agentic.load_graph(graph_id)
-    assert graph.nodes[execute_lease.node_id].status is TaskNodeStatus.LEASED
+    assert graph.nodes["execute"].status is TaskNodeStatus.WAITING_APPROVAL
 
 
 def test_agentic_harness_epoch_audit_records_safety_invariants(
@@ -2181,3 +2181,24 @@ def test_agentic_acceptance_cannot_pass_with_empty_check_set(tmp_path: Path) -> 
     assert report["acceptance_report"]["passed"] is False
     assert report["acceptance_report"]["check_count"] == 0
     assert harness.load_graph(graph_id).nodes[lease.node_id].status is TaskNodeStatus.FAILED
+
+
+def test_raw_agentic_completion_is_rejected_without_acceptance(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+
+    with pytest.raises(PermissionError, match="complete_node_with_acceptance"):
+        harness.complete_node(
+            graph_id,
+            lease.node_id,
+            lease_id=lease.lease_id,
+            result={"status": "SUCCEEDED"},
+        )
