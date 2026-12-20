@@ -558,7 +558,7 @@ class CausalMemoryIndex:
             }
             if statuses & {
                 "UNKNOWN_SIDE_EFFECT", "WAITING_APPROVAL", "RUNNING",
-                "PLANNED", "APPROVED", "BLOCKED_BY_PREVIOUS_ACTION",
+                "PLANNED", "APPROVED",
             }:
                 outcome_type = "UNKNOWN"
             elif "FAILED" in statuses:
