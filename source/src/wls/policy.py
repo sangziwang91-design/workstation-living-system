@@ -77,6 +77,8 @@ class PolicyEngine:
                 )
             return PolicyDecision(False, True, "runtime is in read-only mode")
         if risk == RiskLevel.READ:
+            if approval_valid:
+                return PolicyDecision(True, False, "exact read action approved")
             if self.config.allow_autonomous_read_actions:
                 return PolicyDecision(True, False, "read action allowed")
             return PolicyDecision(False, True, "autonomous reads disabled")
