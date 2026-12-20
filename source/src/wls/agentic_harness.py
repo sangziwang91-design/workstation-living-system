@@ -141,7 +141,10 @@ class AgenticHarness:
         )
         if row is None:
             raise KeyError(f"unknown task graph: {graph_id}")
-        return TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        graph = TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        if graph.graph_id != graph_id:
+            raise ValueError("persisted task graph identity does not match its database key")
+        return graph
 
     def acquire_ready_leases(
         self,
@@ -2406,7 +2409,10 @@ class AgenticHarness:
         ).fetchone()
         if row is None:
             raise KeyError(f"unknown task graph: {graph_id}")
-        return TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        graph = TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        if graph.graph_id != graph_id:
+            raise ValueError("persisted task graph identity does not match its database key")
+        return graph
 
     def _persist_graph(self, graph: TaskGraph, connection: Any) -> None:
         status = "TERMINAL" if graph.terminal() else "READY"
