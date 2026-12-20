@@ -70,8 +70,7 @@ class ToolRegistry:
                 started_at=started,
                 error=f"{type(exc).__name__}: {exc}"[:4000],
                 observed_side_effect=(
-                    self._tools[action.tool].side_effect_class
-                    in {"external", "irreversible"}
+                    self._tools[action.tool].side_effect_class != "none"
                     if action.tool in self._tools
                     else False
                 ),
