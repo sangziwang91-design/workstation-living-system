@@ -33,3 +33,15 @@ def test_refuted_prediction_can_weaken_memory_when_task_outcome_is_unknown() -> 
     assert MemoryAttributionStore._memory_outcome_from_task_and_predictions(
         None, ["SUPPORTED"]
     ) is None
+
+
+def test_downstream_blocked_by_known_failure_preserves_negative_feedback() -> None:
+    assert MemoryAttributionStore._task_success_from_outcomes([
+        {"action_id": "a1", "status": "FAILED", "success": False},
+        {
+            "action_id": "a2",
+            "status": "BLOCKED_BY_PREVIOUS_ACTION",
+            "success": False,
+            "blocked_by_action_id": "a1",
+        },
+    ]) is False
