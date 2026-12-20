@@ -2415,9 +2415,11 @@ class AgenticHarness:
             row = connection.execute(
                 """
                 SELECT b.lease_id,b.status AS binding_status,
+                       l.status AS gate_lease_status,
                        a.status AS action_status,a.approval_id,a.risk,a.arguments_json,
                        p.decision,p.consumed_at
                 FROM agentic_node_action_bindings b
+                JOIN agentic_node_leases l ON l.lease_id=b.lease_id
                 JOIN actions a ON a.action_id=b.action_id
                 JOIN approvals p ON p.approval_id=a.approval_id
                 WHERE b.graph_id=? AND b.node_id=? AND b.action_id=?
@@ -2427,6 +2429,7 @@ class AgenticHarness:
             if (
                 row is None
                 or row["binding_status"] != "WAITING_APPROVAL"
+                or row["gate_lease_status"] != "APPROVAL_ONLY"
                 or row["action_status"] != "SUCCEEDED"
                 or row["approval_id"] != approval_id
                 or row["decision"] != "APPROVE"
