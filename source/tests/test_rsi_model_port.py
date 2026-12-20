@@ -169,7 +169,16 @@ def test_remote_http_must_be_https_and_use_env_secret(monkeypatch):
         OpenAICompatibleProposalPort(model_id="example", base_url="http://remote.example")
     with pytest.raises(ValueError, match="HTTPS or loopback"):
         OpenAICompatibleProposalPort(model_id="example", base_url="https://user:key@remote.example")
-    port = OpenAICompatibleProposalPort(model_id="example", base_url="https://remote.example")
+    with pytest.raises(PermissionError, match="free-only cost ceiling"):
+        OpenAICompatibleProposalPort(model_id="example", base_url="https://remote.example")
+    port = OpenAICompatibleProposalPort(
+        model_id="example",
+        base_url="https://remote.example",
+        privacy="external_allowed",
+        cost_class="free",
+        max_cost_class="free",
+        paid=False,
+    )
     monkeypatch.delenv("WLS_RSI_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="credential not configured"):
         port.propose("hi", max_output_bytes=128)
@@ -178,6 +187,10 @@ def test_remote_http_must_be_https_and_use_env_secret(monkeypatch):
 def test_http_client_uses_fixed_endpoint_and_does_not_log_key(monkeypatch):
     port = OpenAICompatibleProposalPort(
         model_id="remote-model", base_url="https://api.example"
+        privacy="external_allowed",
+        cost_class="free",
+        max_cost_class="free",
+        paid=False,
     )
     monkeypatch.setenv("WLS_RSI_API_KEY", "secret-not-for-logs")
 
@@ -244,6 +257,10 @@ def test_provider_specific_openai_compatible_endpoint_paths(
         model_id="provider-model",
         base_url=base_url,
         endpoint_path=endpoint_path,
+        privacy="external_allowed",
+        cost_class="free",
+        max_cost_class="free",
+        paid=False,
     )
     monkeypatch.setenv("WLS_RSI_API_KEY", "provider-secret")
 
@@ -377,6 +394,10 @@ def test_http_adapter_explicit_token_and_prompt_gates(monkeypatch):
         model_id="remote-model",
         base_url="https://api.example",
         max_output_tokens=64,
+        privacy="external_allowed",
+        cost_class="free",
+        max_cost_class="free",
+        paid=False,
     )
     monkeypatch.setenv("WLS_RSI_API_KEY", "key-not-logged")
     with pytest.raises(ValueError, match="prompt too long"):
@@ -384,7 +405,11 @@ def test_http_adapter_explicit_token_and_prompt_gates(monkeypatch):
     with pytest.raises(ValueError, match="per-call token"):
         OpenAICompatibleProposalPort(
             model_id="m", base_url="https://api.example", max_output_tokens=0
-        )
+        privacy="external_allowed",
+        cost_class="free",
+        max_cost_class="free",
+        paid=False,
+    )
 
 
 def test_model_cannot_modify_parent_while_proposing(gateway):
