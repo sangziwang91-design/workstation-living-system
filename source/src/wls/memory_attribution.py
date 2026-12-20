@@ -204,6 +204,36 @@ class MemoryAttributionStore:
             "memory_delta": float(trace["memory_delta"]),
         }
 
+    @staticmethod
+    def _task_success_from_outcomes(outcomes: list[dict[str, Any]]) -> bool | None:
+        observed = [
+            item
+            for item in outcomes
+            if isinstance(item, dict) and item.get("action_id")
+        ]
+        if not observed:
+            return None
+        statuses = {
+            str(item.get("status", "")).strip().upper()
+            for item in observed
+        }
+        unresolved = {
+            "UNKNOWN_SIDE_EFFECT", "WAITING_APPROVAL", "RUNNING", "PLANNED",
+            "APPROVED", "BLOCKED_BY_PREVIOUS_ACTION",
+            "BLOCKED_BY_MISSING_PLAN_ORDER", "REJECTED", "CANCELLED",
+        }
+        if statuses & unresolved or "" in statuses:
+            return None
+        if "FAILED" in statuses:
+            return False
+        if all(
+            str(item.get("status", "")).strip().upper() == "SUCCEEDED"
+            and item.get("success") is True
+            for item in observed
+        ):
+            return True
+        return None
+
     def resolve(
         self,
         cycle_id: str,
@@ -217,12 +247,7 @@ class MemoryAttributionStore:
         )
         if row is None:
             return None
-        observed = [
-            bool(item.get("success"))
-            for item in outcomes
-            if isinstance(item, dict) and item.get("action_id")
-        ]
-        task_success = all(observed) if observed else None
+        task_success = self._task_success_from_outcomes(outcomes)
         predictions = (
             cognition_result.get("predictions", [])
             if isinstance(cognition_result, dict)
