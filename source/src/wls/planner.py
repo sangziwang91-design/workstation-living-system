@@ -215,7 +215,6 @@ class OpenAICompatibleProvider(PlanningProvider):
             "workspace",
             "goals",
             "goal_pressure",
-            "memories",
             "memory_retrieval",
             "world_facts",
             "matching_skills",
@@ -231,6 +230,20 @@ class OpenAICompatibleProvider(PlanningProvider):
                 for key in private_fields
             ):
                 return True
+            # A typed-but-empty memory index entry carries no memory payload.
+            # Do not treat that metadata-only shell as an outbound disclosure;
+            # any content, source reference, identifier, or additional field
+            # remains private by default.
+            memories = value.get("memories")
+            if isinstance(memories, (list, tuple)) and any(
+                isinstance(item, dict) and any(
+                    key != "memory_type" and item_value not in (None, [], {}, "")
+                    for key, item_value in item.items()
+                )
+                or not isinstance(item, dict) and item not in (None, "")
+                for item in memories
+            ):
+                return True
             if any(
                 value.get(key) == "owner_context"
                 for key in ("memory_type", "source", "record_type")
@@ -242,6 +255,11 @@ class OpenAICompatibleProvider(PlanningProvider):
         return isinstance(value, str) and (
             value == "owner_context" or value.startswith("owner_context:")
         )
+
+    @classmethod
+    def _has_owner_context(cls, value: Any) -> bool:
+        """Backward-compatible name for the recursive owner-context detector."""
+        return cls._has_private_context(value)
 
     def create_plan(self, context: dict[str, Any]) -> dict[str, Any]:
         # Guard the last outbound boundary, not merely the retrieval layer.
