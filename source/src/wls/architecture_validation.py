@@ -220,7 +220,7 @@ def validate_runtime_approval_receipts(home: Path) -> ArchitecturePassResult:
             [
                 f"approval/tool receipt runtime validation failed: {failed_checks}",
                 json.dumps(checks, ensure_ascii=False, sort_keys=True),
-                f"action_outcome={json.dumps(outcome, ensure_ascii=False, sort_keys=True)}",
+                f"action_status={outcome.get('status')}; action_error={outcome.get('error')}",
                 f"event_types={event_types}",
             ],
         )
