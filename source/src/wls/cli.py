@@ -445,11 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
     approve = sub.add_parser("approve", help="Approve one exact pending action")
     approve.add_argument("action_id")
     approve.add_argument("--minutes", type=int, default=30)
-    approve.add_argument("--reason", default="")
+    approve.add_argument("--reason", default="owner approval via CLI")
 
     reject = sub.add_parser("reject", help="Reject one exact pending action")
     reject.add_argument("action_id")
-    reject.add_argument("--reason", default="")
+    reject.add_argument("--reason", default="owner rejection via CLI")
 
     outcome_feedback = sub.add_parser(
         "outcome-feedback",
