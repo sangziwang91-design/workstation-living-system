@@ -480,9 +480,38 @@ class Planner:
             raise ValueError("rationale must be a non-empty string")
         for field_name in ("memory_ids", "world_fact_ids", "unknowns"):
             if not isinstance(raw.get(field_name), list) or any(
-                not isinstance(value, str) for value in raw[field_name]
+                not isinstance(value, str) or not value.strip()
+                for value in raw[field_name]
             ):
-                raise ValueError(f"{field_name} must be a list of strings")
+                raise ValueError(f"{field_name} must be a list of non-empty strings")
+        available_tools = context.get("available_tools")
+        if not isinstance(available_tools, list) or any(
+            not isinstance(value, str) or not value.strip()
+            for value in available_tools
+        ):
+            raise ValueError("planner context must include a string available_tools list")
+        def context_ids(field_name: str, id_key: str) -> set[str]:
+            items = context.get(field_name, [])
+            if not isinstance(items, list):
+                raise ValueError(f"planner context {field_name} must be a list")
+            identifiers: set[str] = set()
+            for entry in items:
+                if not isinstance(entry, dict):
+                    raise ValueError(f"planner context {field_name} entries must be objects")
+                identifier = entry.get(id_key)
+                if isinstance(identifier, str) and identifier.strip():
+                    identifiers.add(identifier)
+            return identifiers
+        known_memory_ids = context_ids("memories", "memory_id")
+        known_world_fact_ids = context_ids("world_facts", "fact_id")
+        known_goal_ids = context_ids("goals", "goal_id")
+        known_skill_ids = context_ids("matching_skills", "skill_id")
+        unknown_memory_ids = set(raw["memory_ids"]) - known_memory_ids
+        unknown_world_fact_ids = set(raw["world_fact_ids"]) - known_world_fact_ids
+        if unknown_memory_ids:
+            raise ValueError(f"planner cited unavailable memory IDs: {sorted(unknown_memory_ids)}")
+        if unknown_world_fact_ids:
+            raise ValueError(f"planner cited unavailable world fact IDs: {sorted(unknown_world_fact_ids)}")
         if not isinstance(raw.get("actions"), list):
             raise ValueError("actions must be a list")
         actions: list[ActionSpec] = []
@@ -501,6 +530,19 @@ class Planner:
                 raise ValueError(f"missing required action keys at {index}: {sorted(missing)}")
             if not isinstance(item["tool"], str) or not item["tool"].strip():
                 raise ValueError(f"action {index} tool must be a non-empty string")
+            if item["tool"] not in available_tools:
+                raise ValueError(f"action {index} references unavailable tool: {item['tool']}")
+            for field_name, known_ids in (
+                ("goal_id", known_goal_ids),
+                ("skill_id", known_skill_ids),
+            ):
+                reference = item[field_name]
+                if reference is not None and (
+                    not isinstance(reference, str) or reference not in known_ids
+                ):
+                    raise ValueError(
+                        f"action {index} references unavailable {field_name}: {reference!r}"
+                    )
             if not isinstance(item["arguments"], dict):
                 raise ValueError(f"action {index} arguments must be an object")
             if not isinstance(item["purpose"], str) or not item["purpose"].strip():
