@@ -2037,3 +2037,58 @@ def test_failed_graph_node_is_retryable_and_unblocks_dependents_after_success() 
     assert graph.nodes["second"].status is TaskNodeStatus.READY
     assert graph.nodes["third"].status is TaskNodeStatus.PENDING
     assert graph.terminal() is False
+
+
+def test_task_graph_snapshot_rejects_tampering_and_missing_risk() -> None:
+    graph = TaskGraph(intent_id="snapshot-integrity")
+    graph.add_nodes([TaskNode("inspect", "Inspect", "executor", ["result recorded"])])
+    snapshot = graph.snapshot()
+
+    tampered = json.loads(json.dumps(snapshot))
+    tampered["nodes"]["inspect"]["title"] = "Tampered title"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        TaskGraph.from_snapshot(tampered)
+
+    missing_risk = json.loads(json.dumps(snapshot))
+    del missing_risk["nodes"]["inspect"]["risk"]
+    missing_risk["graph_digest"] = __import__("wls.schemas", fromlist=["digest_json"]).digest_json({
+        "intent_id": missing_risk["intent_id"],
+        "nodes": missing_risk["nodes"],
+    })
+    with pytest.raises(ValueError, match="missing explicit risk"):
+        TaskGraph.from_snapshot(missing_risk)
+
+
+def test_expired_worker_lease_quarantines_graph_node_for_reconciliation(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs in parallel",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+        model_hints={"allow_parallel": True, "domain": "RESEARCH"},
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+    harness.db.execute(
+        "UPDATE agentic_node_leases SET expires_at=? WHERE lease_id=?",
+        ("2000-01-01T00:00:00+00:00", lease.lease_id),
+    )
+
+    harness.acquire_ready_leases(graph_id, worker_id="readonly-inspector")
+
+    graph = harness.load_graph(graph_id)
+    node = graph.nodes[lease.node_id]
+    lease_row = harness.db.query_one(
+        "SELECT status FROM agentic_node_leases WHERE lease_id=?",
+        (lease.lease_id,),
+    )
+    assert lease_row["status"] == "EXPIRED"
+    assert node.status is TaskNodeStatus.FAILED
+    assert node.lease_id is None
+    assert node.worker_id is None
+    assert node.metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
+    assert "requires reconciliation" in node.error
