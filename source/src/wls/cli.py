@@ -469,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument(
         "resolution", choices=["SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"]
     )
-    resolve.add_argument("--evidence", default="{}")
+    resolve.add_argument("--evidence", required=True, help="JSON reconciliation evidence")
 
     pause = sub.add_parser("pause")
     pause.add_argument("reason")
