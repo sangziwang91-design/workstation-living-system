@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 from wls.config import default_config
 from wls.runtime import LivingSystem
 from wls.schemas import MemoryItem, utc_now
+from wls.architecture_validation import _insert_waiting_write_action
 
 
 def make_runtime(tmp_path: Path) -> LivingSystem:
@@ -123,3 +125,40 @@ def test_rolled_back_skill_supersedes_linked_memory(tmp_path: Path) -> None:
     )
     assert memory_id in {item["memory_id"] for item in result["suppressed"]}
     assert runtime.memories.memory_state(memory_id)["validity_state"] == "SUPERSEDED"
+
+
+def test_unknown_side_effect_is_not_indexed_as_a_known_failure(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path)
+    action = _insert_waiting_write_action(
+        runtime, runtime.config.sandbox_path / "uncertain.txt", "payload"
+    )
+    plan_id = runtime.db.query_one(
+        "SELECT plan_id FROM actions WHERE action_id=?", (action.action_id,)
+    )["plan_id"]
+    runtime.db.execute(
+        "UPDATE actions SET status='UNKNOWN_SIDE_EFFECT',error='effect not reconciled' WHERE action_id=?",
+        (action.action_id,),
+    )
+
+    memory_id = runtime.memories.add(
+        MemoryItem(
+            memory_type="causal",
+            content={
+                "plan_id": plan_id,
+                "outcomes": [
+                    {"status": "UNKNOWN_SIDE_EFFECT", "success": False}
+                ],
+            },
+            importance=0.8,
+            confidence=0.5,
+            source_ids=["uncertain-action"],
+        )
+    )
+    runtime.memories.causal.index_memory(memory_id)
+    indexed = runtime.db.query_one(
+        "SELECT failure_signatures_json,outcome_type FROM causal_memory_index WHERE memory_id=?",
+        (memory_id,),
+    )
+
+    assert json.loads(indexed["failure_signatures_json"]) == []
+    assert indexed["outcome_type"] == "UNKNOWN"
