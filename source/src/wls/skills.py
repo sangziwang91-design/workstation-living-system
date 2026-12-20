@@ -25,6 +25,8 @@ class SkillLibrary:
                     skill_id TEXT NOT NULL,
                     success INTEGER NOT NULL,
                     recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(action_id) REFERENCES actions(action_id),
+                    FOREIGN KEY(plan_id) REFERENCES plans(plan_id),
                     FOREIGN KEY(skill_id) REFERENCES skills(skill_id)
                 )
                 """
