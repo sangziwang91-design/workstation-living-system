@@ -2165,3 +2165,29 @@ def test_high_risk_node_requires_consumed_action_approval_before_lease(
         graph_id, worker_id="owner-gated-executor-shadow", limit=1
     )[0]
     assert lease.node_id == "execute"
+
+
+def test_agentic_acceptance_cannot_pass_with_empty_check_set(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    receipt = harness.admit_and_compile(
+        "Inspect repository docs in parallel",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+        model_hints={"allow_parallel": True, "domain": "RESEARCH"},
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = harness.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+
+    report = harness.complete_node_with_acceptance(
+        graph_id,
+        lease.node_id,
+        lease_id=lease.lease_id,
+        result={"status": "SUCCEEDED"},
+        acceptance_checks=[],
+    )
+
+    assert report["acceptance_report"]["passed"] is False
+    assert report["acceptance_report"]["check_count"] == 0
+    assert harness.load_graph(graph_id).nodes[lease.node_id].status is TaskNodeStatus.FAILED
