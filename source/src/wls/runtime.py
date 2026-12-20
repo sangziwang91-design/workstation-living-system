@@ -14575,7 +14575,7 @@ class LivingSystem:
             return []
         rows = self.db.query_all(
             """
-            SELECT a.* FROM actions a
+            SELECT a.*,p.plan_json AS parent_plan_json FROM actions a
             JOIN plans p ON p.plan_id=a.plan_id
             WHERE a.status IN ('PLANNED','APPROVED')
               AND p.status NOT IN ('COMPLETED','FAILED')
@@ -14585,13 +14585,64 @@ class LivingSystem:
         )
         outcomes: list[dict[str, Any]] = []
         touched_plans: set[str] = set()
+        status_cache: dict[str, dict[str, str]] = {}
+        order_cache: dict[str, list[str]] = {}
         for row in rows:
+            plan_id = str(row["plan_id"])
+            if plan_id not in order_cache:
+                plan_payload = json.loads(str(row["parent_plan_json"]))
+                plan_actions = plan_payload.get("actions", [])
+                order_cache[plan_id] = [
+                    str(item["action_id"])
+                    for item in plan_actions
+                    if isinstance(item, dict) and item.get("action_id")
+                ]
+                status_cache[plan_id] = {
+                    str(item["action_id"]): str(item["status"])
+                    for item in self.db.query_all(
+                        "SELECT action_id,status FROM actions WHERE plan_id=?",
+                        (plan_id,),
+                    )
+                }
+            action_id = str(row["action_id"])
+            ordered_ids = order_cache[plan_id]
+            if action_id not in ordered_ids:
+                outcomes.append(
+                    {
+                        "action_id": action_id,
+                        "success": False,
+                        "status": "BLOCKED_BY_MISSING_PLAN_ORDER",
+                        "claim_ceiling": "action is not present in its persisted plan order",
+                    }
+                )
+                continue
+            prior_ids = ordered_ids[:ordered_ids.index(action_id)]
+            incomplete_prior = [
+                prior_id
+                for prior_id in prior_ids
+                if status_cache[plan_id].get(prior_id) != ActionStatus.SUCCEEDED.value
+            ]
+            if incomplete_prior:
+                outcomes.append(
+                    {
+                        "action_id": action_id,
+                        "success": False,
+                        "status": "BLOCKED_BY_PREVIOUS_ACTION",
+                        "blocked_by_action_ids": incomplete_prior,
+                        "claim_ceiling": (
+                            "recovery preserves persisted plan order; downstream "
+                            "actions remain unexecuted until every prior action succeeds"
+                        ),
+                    }
+                )
+                continue
             action = self._action_from_row(row)
             approval_id = str(row["approval_id"]) if row["approval_id"] else None
             outcome = self._execute_action(action, approval_id=approval_id)
             outcome["recovered"] = True
             outcomes.append(outcome)
-            touched_plans.add(str(row["plan_id"]))
+            status_cache[plan_id][action_id] = str(outcome.get("status", "UNKNOWN"))
+            touched_plans.add(plan_id)
         for plan_id in touched_plans:
             self._refresh_plan_status(plan_id)
         return outcomes
@@ -15211,8 +15262,23 @@ class LivingSystem:
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
         skill_results: dict[str, list[bool]] = {}
+        blocked_by: str | None = None
         for action in plan.actions:
-            outcome = self._execute_action(action)
+            if blocked_by is not None:
+                outcome = {
+                    "action_id": action.action_id,
+                    "success": False,
+                    "status": "BLOCKED_BY_PREVIOUS_ACTION",
+                    "blocked_by_action_id": blocked_by,
+                    "claim_ceiling": (
+                        "conservative sequential plan order; no dependency "
+                        "graph has been declared for this action"
+                    ),
+                }
+            else:
+                outcome = self._execute_action(action)
+                if outcome.get("status") != ActionStatus.SUCCEEDED.value:
+                    blocked_by = action.action_id
             outcomes.append(outcome)
             if action.skill_id:
                 skill_results.setdefault(action.skill_id, []).append(
