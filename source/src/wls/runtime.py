@@ -3994,7 +3994,8 @@ class LivingSystem:
         rows = self.db.query_all(
             """
             SELECT arguments_json,status FROM actions
-            WHERE status IN ('FAILED','REJECTED') AND arguments_json LIKE ?
+            WHERE status IN ('FAILED','REJECTED','UNKNOWN_SIDE_EFFECT')
+              AND arguments_json LIKE ?
             """,
             (f"%{skill_id}%",),
         )
