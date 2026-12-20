@@ -8400,10 +8400,7 @@ class LivingSystem:
                         "owner-approval-gate", "APPROVAL_ONLY", now, now,
                     ),
                 )
-            lease_row = {
-                "worker_id": "owner-approval-gate",
-                "status": "APPROVAL_ONLY",
-            }
+            lease_worker_id = "owner-approval-gate"
         else:
             if not lease_id or node.lease_id != lease_id:
                 raise PermissionError(
@@ -8418,6 +8415,7 @@ class LivingSystem:
             )
             if lease_row is None or lease_row["status"] != "ACTIVE":
                 raise PermissionError("active node lease is required")
+            lease_worker_id = str(lease_row["worker_id"])
         existing = self.db.query_one(
             """
             SELECT binding_id,plan_id,action_id,status,created_at
@@ -8445,7 +8443,7 @@ class LivingSystem:
                 "graph_id": graph_id,
                 "node_id": node_id,
                 "lease_id": lease_id,
-                "worker_id": lease_row["worker_id"],
+                "worker_id": lease_worker_id,
                 "mode": (
                     "agentic_node_approval_gate"
                     if approval_gate else "agentic_node_shadow_binding"
