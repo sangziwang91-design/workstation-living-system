@@ -234,7 +234,13 @@ class MemoryAttributionStore:
             str(item.get("status", "")).strip().upper() == "BLOCKED_BY_PREVIOUS_ACTION"
             and (
                 str(item.get("blocked_by_action_id", "")) in failed_ids
-                or bool(set(item.get("blocked_by_action_ids", [])) & failed_ids)
+                or (
+                    isinstance(item.get("blocked_by_action_ids"), list)
+                    and bool(
+                        {str(value) for value in item["blocked_by_action_ids"]}
+                        & failed_ids
+                    )
+                )
             )
             for item in observed
         ):
