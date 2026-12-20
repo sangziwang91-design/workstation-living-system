@@ -24,3 +24,12 @@ def test_known_failure_and_fully_succeeded_plan_are_classified() -> None:
         {"action_id": "a1", "status": "SUCCEEDED", "success": True},
         {"action_id": "a2", "status": "SUCCEEDED", "success": True},
     ]) is True
+
+
+def test_refuted_prediction_can_weaken_memory_when_task_outcome_is_unknown() -> None:
+    assert MemoryAttributionStore._memory_outcome_from_task_and_predictions(
+        None, ["REFUTED"]
+    ) is False
+    assert MemoryAttributionStore._memory_outcome_from_task_and_predictions(
+        None, ["SUPPORTED"]
+    ) is None
