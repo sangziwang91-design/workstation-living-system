@@ -15309,7 +15309,7 @@ class LivingSystem:
 
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
-        skill_results: dict[str, list[bool]] = {}
+        skill_results: dict[str, list[bool | None]] = {}
         blocked_by: str | None = None
         for action in plan.actions:
             if blocked_by is not None:
@@ -15329,11 +15329,16 @@ class LivingSystem:
                     blocked_by = action.action_id
             outcomes.append(outcome)
             if action.skill_id:
-                skill_results.setdefault(action.skill_id, []).append(
-                    bool(outcome.get("success"))
+                status = str(outcome.get("status", "")).upper()
+                known_result = (
+                    True if status == ActionStatus.SUCCEEDED.value
+                    else False if status == ActionStatus.FAILED.value
+                    else None
                 )
+                skill_results.setdefault(action.skill_id, []).append(known_result)
         for skill_id, results in skill_results.items():
-            self.skills.record_use(skill_id, all(results))
+            if results and all(result is not None for result in results):
+                self.skills.record_use(skill_id, all(bool(result) for result in results))
         self._refresh_plan_status(plan.plan_id)
         return outcomes
 
