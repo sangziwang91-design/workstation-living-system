@@ -112,7 +112,10 @@ class LivingSystem:
         self.approvals = ApprovalManager(
             self.db, self.ledger, config.secret_path.with_name("approval.key")
         )
-        self.tools = ToolRegistry(self.policy)
+        self._tool_execution_token = object()
+        self.tools = ToolRegistry(
+            self.policy, execution_token=self._tool_execution_token
+        )
         self.repo_explorer = RepoExplorer()
         self.evaluator = Evaluator()
         self.self_model = SelfModel(self.db, self.ledger)
@@ -15536,7 +15539,9 @@ class LivingSystem:
                     {"action_id": action.action_id, "tool": action.tool},
                     connection,
                 )
-        result = self.tools.execute(action)
+        result = self.tools.execute(
+            action, execution_token=self._tool_execution_token
+        )
         evaluation = self.evaluator.evaluate(action, result)
         final_success = bool(evaluation["accepted"])
         if final_success:
