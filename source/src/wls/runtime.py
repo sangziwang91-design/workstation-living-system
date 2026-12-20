@@ -15358,7 +15358,6 @@ class LivingSystem:
                 "skill_id": skill_id,
                 "status": str(row["status"]).upper(),
             }
-        grouped: dict[str, list[bool | None]] = {}
         blocked_reason: str | None = None
         for item in plan_actions:
             if not isinstance(item, dict) or not item.get("action_id"):
@@ -15368,25 +15367,18 @@ class LivingSystem:
             if state is None:
                 continue
             skill_id = str(item.get("skill_id") or state["skill_id"] or "")
-            if blocked_reason is not None:
-                if blocked_reason != ActionStatus.FAILED.value and skill_id:
-                    grouped.setdefault(skill_id, []).append(None)
-                continue
             status = state["status"]
-            if skill_id:
-                known = (
-                    True if status == ActionStatus.SUCCEEDED.value
-                    else False if status == ActionStatus.FAILED.value
-                    else None
+            if skill_id and status in {
+                ActionStatus.SUCCEEDED.value, ActionStatus.FAILED.value
+            }:
+                self.skills.record_action_outcome(
+                    action_id,
+                    plan_id,
+                    skill_id,
+                    status == ActionStatus.SUCCEEDED.value,
                 )
-                grouped.setdefault(skill_id, []).append(known)
-            if status != ActionStatus.SUCCEEDED.value:
+            if blocked_reason is None and status != ActionStatus.SUCCEEDED.value:
                 blocked_reason = status
-        for skill_id, results in grouped.items():
-            if results and all(result is not None for result in results):
-                self.skills.record_plan_outcome(
-                    plan_id, skill_id, all(bool(result) for result in results)
-                )
 
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
