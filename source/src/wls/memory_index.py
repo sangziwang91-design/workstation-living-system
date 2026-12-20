@@ -546,12 +546,29 @@ class CausalMemoryIndex:
             for action in self.db.query_all("SELECT skill_id,tool,status,error FROM actions WHERE plan_id=? ORDER BY rowid", (plan_id,)):
                 if action["skill_id"]:
                     fields["skill_ids"].add(str(action["skill_id"]))
-                if str(action["status"]) in {"FAILED", "REJECTED", "UNKNOWN_SIDE_EFFECT"}:
+                if str(action["status"]) == "FAILED":
                     fields["failure_signatures"].add(self._failure_signature(str(action["tool"]), str(action["error"] or "")))
         outcomes = content.get("outcomes", [])
         outcome_type = str(content.get("outcome_type", "")).strip().upper()
         if not outcome_type and isinstance(outcomes, list) and outcomes:
-            outcome_type = "SUCCESS" if all(bool(item.get("success")) for item in outcomes if isinstance(item, dict)) else "FAILURE"
+            valid_outcomes = [item for item in outcomes if isinstance(item, dict)]
+            statuses = {
+                str(item.get("status", "")).strip().upper()
+                for item in valid_outcomes
+            }
+            if statuses & {
+                "UNKNOWN_SIDE_EFFECT", "WAITING_APPROVAL", "RUNNING",
+                "PLANNED", "APPROVED", "BLOCKED_BY_PREVIOUS_ACTION",
+            }:
+                outcome_type = "UNKNOWN"
+            elif "FAILED" in statuses:
+                outcome_type = "FAILURE"
+            elif "REJECTED" in statuses:
+                outcome_type = "REJECTED"
+            elif valid_outcomes and all(item.get("success") is True for item in valid_outcomes):
+                outcome_type = "SUCCESS"
+            else:
+                outcome_type = "UNKNOWN"
         if not outcome_type:
             outcome_type = "UNKNOWN"
         mechanism = str(content.get("mechanism", "")).strip()
