@@ -224,3 +224,33 @@ def test_write_file_hard_byte_cap_cannot_be_overridden_by_model_argument(tmp_pat
     assert result.success is False
     assert "content exceeds max_bytes" in str(result.error)
     assert not target.exists()
+
+
+def test_http_get_blocks_private_literal_ips_and_unapproved_ports(tmp_path) -> None:
+    config = default_config(tmp_path / "home")
+    config.tool_policy["allowed_hosts"] = ["127.0.0.1", "example.com"]
+    registry = ToolRegistry(PolicyEngine(config))
+    private_ip = ActionSpec(
+        tool="http_get",
+        arguments={"url": "http://127.0.0.1/metadata", "host": "127.0.0.1"},
+        purpose="Inspect a remote endpoint",
+        expected_result="Endpoint response",
+        risk=RiskLevel.READ,
+        acceptance=["output status is 200"],
+    )
+    unusual_port = ActionSpec(
+        tool="http_get",
+        arguments={"url": "https://example.com:8443/status", "host": "example.com"},
+        purpose="Inspect a remote endpoint",
+        expected_result="Endpoint response",
+        risk=RiskLevel.READ,
+        acceptance=["output status is 200"],
+    )
+
+    private_result = registry.execute(private_ip)
+    port_result = registry.execute(unusual_port)
+
+    assert private_result.success is False
+    assert "non-global IP" in str(private_result.error)
+    assert port_result.success is False
+    assert "port is not allowlisted" in str(port_result.error)
