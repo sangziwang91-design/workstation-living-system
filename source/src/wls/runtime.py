@@ -14693,6 +14693,7 @@ class LivingSystem:
             touched_plans.add(plan_id)
         for plan_id in touched_plans:
             self._refresh_plan_status(plan_id)
+            self._record_plan_skill_outcomes(plan_id)
         return outcomes
 
     def _event_reserve_limit(self) -> int:
@@ -15307,9 +15308,45 @@ class LivingSystem:
             )
             self.cognition.attach_plan(cycle_id, plan, connection)
 
+    def _record_plan_skill_outcomes(self, plan_id: str) -> None:
+        rows = self.db.query_all(
+            """
+            SELECT skill_id,status FROM actions
+            WHERE plan_id=? AND skill_id IS NOT NULL
+            ORDER BY rowid
+            """,
+            (plan_id,),
+        )
+        grouped: dict[str, list[str]] = {}
+        for row in rows:
+            grouped.setdefault(str(row["skill_id"]), []).append(
+                str(row["status"]).upper()
+            )
+        unresolved = {
+            ActionStatus.UNKNOWN_SIDE_EFFECT.value,
+            ActionStatus.WAITING_APPROVAL.value,
+            ActionStatus.APPROVED.value,
+            ActionStatus.RUNNING.value,
+            ActionStatus.PLANNED.value,
+            ActionStatus.REJECTED.value,
+            ActionStatus.CANCELLED.value,
+        }
+        for skill_id, statuses in grouped.items():
+            if not statuses or any(status in unresolved for status in statuses):
+                continue
+            if all(status == ActionStatus.SUCCEEDED.value for status in statuses):
+                success = True
+            elif all(
+                status in {ActionStatus.SUCCEEDED.value, ActionStatus.FAILED.value}
+                for status in statuses
+            ) and ActionStatus.FAILED.value in statuses:
+                success = False
+            else:
+                continue
+            self.skills.record_plan_outcome(plan_id, skill_id, success)
+
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
-        skill_results: dict[str, list[bool | None]] = {}
         blocked_by: str | None = None
         for action in plan.actions:
             if blocked_by is not None:
@@ -15328,18 +15365,8 @@ class LivingSystem:
                 if outcome.get("status") != ActionStatus.SUCCEEDED.value:
                     blocked_by = action.action_id
             outcomes.append(outcome)
-            if action.skill_id:
-                status = str(outcome.get("status", "")).upper()
-                known_result = (
-                    True if status == ActionStatus.SUCCEEDED.value
-                    else False if status == ActionStatus.FAILED.value
-                    else None
-                )
-                skill_results.setdefault(action.skill_id, []).append(known_result)
-        for skill_id, results in skill_results.items():
-            if results and all(result is not None for result in results):
-                self.skills.record_use(skill_id, all(bool(result) for result in results))
         self._refresh_plan_status(plan.plan_id)
+        self._record_plan_skill_outcomes(plan.plan_id)
         return outcomes
 
     def _execute_action(
