@@ -95,6 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
     rsi_risk.add_argument("--request", default="", help="Task to classify using the measured champion (preview only)")
     rsi_risk.add_argument("--model-id", default="")
     rsi_risk.add_argument("--base-url", default="")
+    rsi_risk.add_argument(
+        "--endpoint-path", default="/v1/chat/completions",
+        help="Provider chat-completions path, e.g. /v1beta/openai/chat/completions",
+    )
     rsi_risk.add_argument("--generations", type=int, default=2)
     rsi_risk.add_argument("--branches", type=int, default=1)
     rsi_risk.add_argument("--max-output-tokens", type=int, default=1024)
@@ -665,6 +669,7 @@ def run_rsi_risk(args: argparse.Namespace) -> int:
         model = OpenAICompatibleProposalPort(
             model_id=args.model_id,
             base_url=args.base_url,
+            endpoint_path=args.endpoint_path,
             max_output_tokens=args.max_output_tokens,
         )
         session: RsiModelExperiment = runtime.bind_rsi_model_experiment(
