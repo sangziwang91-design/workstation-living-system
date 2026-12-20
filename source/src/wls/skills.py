@@ -245,7 +245,7 @@ class SkillLibrary:
                 ),
             )
             self.ledger.append(
-                "skill_plan_outcome",
+                "skill_outcome",
                 {
                     "plan_id": plan_id,
                     "skill_id": skill_id,
