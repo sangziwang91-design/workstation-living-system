@@ -2068,22 +2068,34 @@ class AgenticHarness:
         artifact_root: Path | str | None,
     ) -> dict[str, Any]:
         root = Path(artifact_root).expanduser().resolve() if artifact_root else None
+        if not isinstance(checks, list) or not checks:
+            return {
+                "passed": False,
+                "checks": [],
+                "check_count": 0,
+                "critical_failures": ["missing_acceptance_checks"],
+                "claim_ceiling": "no acceptance evidence; completion denied",
+            }
         outcomes = [
             self._run_acceptance_check(result, check, artifact_root=root)
             for check in checks
         ]
-        passed = bool(outcomes) and all(
+        has_critical = any(item["critical"] for item in outcomes)
+        passed = has_critical and all(
             item["passed"] or not item["critical"] for item in outcomes
         )
+        critical_failures = [
+            item["check_id"]
+            for item in outcomes
+            if not item["passed"] and item["critical"]
+        ]
+        if not has_critical:
+            critical_failures.append("no_critical_acceptance_check")
         return {
             "passed": passed,
             "checks": outcomes,
             "check_count": len(outcomes),
-            "critical_failures": [
-                item["check_id"]
-                for item in outcomes
-                if not item["passed"] and item["critical"]
-            ],
+            "critical_failures": critical_failures,
             "claim_ceiling": "local deterministic acceptance checks only",
         }
 
@@ -2094,6 +2106,14 @@ class AgenticHarness:
         *,
         artifact_root: Path | None,
     ) -> dict[str, Any]:
+        if not isinstance(check, dict):
+            return {
+                "check_id": "malformed_check",
+                "type": "invalid",
+                "passed": False,
+                "detail": "acceptance check must be an object",
+                "critical": True,
+            }
         check_id = str(check.get("check_id") or check.get("type") or "check")
         check_type = str(check.get("type") or "json_required_keys")
         critical = bool(check.get("critical", True))
@@ -2124,8 +2144,8 @@ class AgenticHarness:
     ) -> tuple[bool, str]:
         if check_type == "result_status":
             expected = str(config.get("expected", "SUCCEEDED")).upper()
-            actual = str(result.get("status", "SUCCEEDED")).upper()
-            return actual == expected, f"actual={actual} expected={expected}"
+            actual = str(result.get("status", "")).upper()
+            return bool(actual) and actual == expected, f"actual={actual or 'MISSING'} expected={expected}"
         if check_type == "evidence_min":
             minimum = int(config.get("minimum", 1))
             count = len(result.get("evidence", []))
