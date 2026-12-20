@@ -159,7 +159,7 @@ class AgenticHarness:
             raise ValueError("limit must be >= 1")
         if ttl_seconds < 1:
             raise ValueError("ttl_seconds must be >= 1")
-        authorized = owner_authorized_node_ids or set()
+        # Compatibility-only argument: caller-supplied IDs are not approval evidence.
         now = utc_now()
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=ttl_seconds)
@@ -229,7 +229,7 @@ class AgenticHarness:
             raise ValueError("limit must be >= 1")
         if ttl_seconds < 1:
             raise ValueError("ttl_seconds must be >= 1")
-        authorized = owner_authorized_node_ids or set()
+        # Compatibility-only argument: caller-supplied IDs are not approval evidence.
         now = utc_now()
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=ttl_seconds)
