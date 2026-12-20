@@ -6686,6 +6686,16 @@ class LivingSystem:
                     "recovery successes "
                     f"`{direct_confidence_decision.get('recovery_count')}`"
                 )
+            if direct_confidence_decision.get("unknown_side_effect_count") is not None:
+                parts.append(
+                    "unknown side effects "
+                    f"`{direct_confidence_decision.get('unknown_side_effect_count')}`"
+                )
+            if direct_confidence_decision.get("unrecovered_outcome_count") is not None:
+                parts.append(
+                    "unrecovered outcomes "
+                    f"`{direct_confidence_decision.get('unrecovered_outcome_count')}`"
+                )
             if (
                 direct_confidence_decision.get(
                     "unrecovered_failed_or_rejected_count"
