@@ -2072,7 +2072,9 @@ class AgenticHarness:
             self._run_acceptance_check(result, check, artifact_root=root)
             for check in checks
         ]
-        passed = all(item["passed"] or not item["critical"] for item in outcomes)
+        passed = bool(outcomes) and all(
+            item["passed"] or not item["critical"] for item in outcomes
+        )
         return {
             "passed": passed,
             "checks": outcomes,
