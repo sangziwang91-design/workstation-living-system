@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from wls.config import default_config
 from wls.policy import PolicyEngine
-from wls.schemas import ActionSpec, Plan, RiskLevel
+from wls.schemas import ActionSpec, Plan, RiskLevel, SkillDefinition
 from wls.tools import ToolDefinition, ToolRegistry
 from wls.runtime import LivingSystem
 from wls.architecture_validation import _insert_waiting_write_action
@@ -283,14 +283,15 @@ def test_approval_ttl_and_reason_are_bounded(tmp_path) -> None:
     assert approval_id
 
 
-def test_skill_success_rate_is_not_updated_by_waiting_approval(tmp_path, monkeypatch) -> None:
+def test_skill_outcome_is_recorded_once_after_approved_action_succeeds(tmp_path) -> None:
     runtime = LivingSystem(default_config(tmp_path / "home"))
-    recorded = []
-    monkeypatch.setattr(
-        runtime.skills,
-        "record_use",
-        lambda skill_id, success: recorded.append((skill_id, success)),
+    skill = SkillDefinition(
+        name="Approval-gated file writer",
+        description="Writes one file after explicit owner approval",
+        trigger_terms=["write approved file"],
+        steps=[{"tool": "write_file", "purpose": "write file"}],
     )
+    runtime.skills.add(skill)
     action = ActionSpec(
         tool="write_file",
         arguments={
@@ -300,7 +301,7 @@ def test_skill_success_rate_is_not_updated_by_waiting_approval(tmp_path, monkeyp
         purpose="Write a gated skill artifact",
         expected_result="The artifact exists",
         risk=RiskLevel.REVERSIBLE_WRITE,
-        skill_id="skill-unverified",
+        skill_id=skill.skill_id,
         acceptance=["output contains path"],
     )
     plan = Plan(
@@ -310,6 +311,25 @@ def test_skill_success_rate_is_not_updated_by_waiting_approval(tmp_path, monkeyp
     runtime._persist_plan_and_ack_events("skill-gated-cycle", plan, [])
 
     outcomes = runtime._execute_plan(plan)
-
     assert outcomes[0]["status"] == "WAITING_APPROVAL"
-    assert recorded == []
+    assert runtime.db.query_one(
+        "SELECT COUNT(*) AS n FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
+        (plan.plan_id, skill.skill_id),
+    )["n"] == 0
+
+    runtime.approvals.issue(action.action_id, True, 10, "approve skill action")
+    resumed = runtime.resume_action(action.action_id)
+    assert resumed["success"] is True
+    runtime._record_plan_skill_outcomes(plan.plan_id)
+
+    outcome_row = runtime.db.query_one(
+        "SELECT success FROM skill_plan_outcomes WHERE plan_id=? AND skill_id=?",
+        (plan.plan_id, skill.skill_id),
+    )
+    skill_row = runtime.db.query_one(
+        "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
+        (skill.skill_id,),
+    )
+    assert outcome_row["success"] == 1
+    assert skill_row["use_count"] == 1
+    assert skill_row["success_rate"] == 1.0
