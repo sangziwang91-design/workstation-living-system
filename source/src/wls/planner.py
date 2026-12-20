@@ -286,13 +286,20 @@ class OpenAICompatibleProvider(PlanningProvider):
     def create_plan(self, context: dict[str, Any]) -> dict[str, Any]:
         # Guard the last outbound boundary, not merely the retrieval layer.
         # The canonical local fallback can still plan with private memories.
+        public_context_fields = {
+            "cycle_id", "budget", "available_tools", "memories"
+        }
+        unclassified_context = any(
+            key not in public_context_fields and value not in (None, [], {}, "")
+            for key, value in context.items()
+        )
         if (
             self.remote_endpoint
             and not self.allow_owner_context_remote
-            and self._has_private_context(context)
+            and (unclassified_context or self._has_private_context(context))
         ):
             raise PermissionError(
-                "private WLS context requires explicit remote disclosure opt-in"
+                "private or unclassified WLS context requires explicit remote disclosure opt-in"
             )
         if self.remote_endpoint and (
             self.privacy != "external_allowed"
