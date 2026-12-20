@@ -15568,6 +15568,7 @@ class LivingSystem:
                     or not evidence[key].strip()
                     for key in required
                 )
+                or evidence.get("verified_by", "").strip().lower() != "owner"
             ):
                 raise ValueError(
                     "RETRY_SAFE requires no_side_effect_verified=true, "
