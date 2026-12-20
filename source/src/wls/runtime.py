@@ -14691,6 +14691,16 @@ class LivingSystem:
             outcomes.append(outcome)
             status_cache[plan_id][action_id] = str(outcome.get("status", "UNKNOWN"))
             touched_plans.add(plan_id)
+        # Reconcile every non-terminal plan, including a crash window where
+        # the final action committed SUCCEEDED but plan status was not refreshed.
+        stale_plans = self.db.query_all(
+            """
+            SELECT DISTINCT p.plan_id
+            FROM plans p JOIN actions a ON a.plan_id=p.plan_id
+            WHERE p.status NOT IN ('COMPLETED','FAILED')
+            """
+        )
+        touched_plans.update(str(row["plan_id"]) for row in stale_plans)
         for plan_id in touched_plans:
             self._refresh_plan_status(plan_id)
             self._record_plan_skill_outcomes(plan_id)
