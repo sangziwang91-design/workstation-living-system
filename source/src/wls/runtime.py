@@ -2153,7 +2153,7 @@ class LivingSystem:
             "status": "RECORDED",
             "signature": signature,
             "skill_id": skill_id,
-            "success": True,
+            "success": skill_outcome,
             "approval_valid": True,
             "mission_id": mission_record.get("mission_id"),
             "successful_repair_signature": success_record.get("signature"),
@@ -4299,8 +4299,12 @@ class LivingSystem:
         metadata = action.arguments.get("patch_mission_approved_skill_candidate")
         if not isinstance(metadata, dict):
             return None
-        if not approval_id or not approval_valid or not final_success:
+        if not approval_id or not approval_valid:
             return None
+        observed_side_effect = bool(getattr(result, "observed_side_effect", False))
+        if not final_success and observed_side_effect:
+            return None
+        skill_outcome = bool(final_success)
         skill_id = str(metadata.get("skill_id") or "")
         if not skill_id:
             return None
@@ -4366,7 +4370,7 @@ class LivingSystem:
         }
         receipt["receipt_digest"] = digest_json(receipt)
         self.skills.record_action_outcome(
-            action.action_id, str(action_plan["plan_id"]), skill_id, True
+            action.action_id, str(action_plan["plan_id"]), skill_id, skill_outcome
         )
         updated_row = self.db.query_one(
             "SELECT use_count,success_rate FROM skills WHERE skill_id=?",
