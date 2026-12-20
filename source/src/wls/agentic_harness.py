@@ -323,6 +323,18 @@ class AgenticHarness:
         lease_id: str,
         result: dict[str, Any],
     ) -> dict[str, Any]:
+        raise PermissionError(
+            "raw node completion is disabled; use complete_node_with_acceptance"
+        )
+
+    def _complete_node_after_acceptance(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        lease_id: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
         with self.db.transaction() as connection:
             self.worker_registry.ensure_defaults(connection=connection)
             graph = self._load_graph_for_update(graph_id, connection)
@@ -395,7 +407,7 @@ class AgenticHarness:
             self.ledger.append("agentic_task_node_acceptance_evaluated", payload)
             return payload
 
-        completion = self.complete_node(
+        completion = self._complete_node_after_acceptance(
             graph_id,
             node_id,
             lease_id=lease_id,
@@ -412,6 +424,42 @@ class AgenticHarness:
         }
         self.ledger.append("agentic_task_node_acceptance_evaluated", payload)
         return payload
+
+    def release_shadow_lease(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        lease_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            lease = self._active_lease(graph_id, node_id, lease_id, connection)
+            node = graph.transition(node_id, TaskNodeStatus.READY)
+            node.lease_id = None
+            node.worker_id = None
+            node.attempts = max(0, node.attempts - 1)
+            connection.execute(
+                """
+                UPDATE agentic_node_leases
+                SET status='RELEASED',released_at=?
+                WHERE lease_id=? AND status='ACTIVE'
+                """,
+                (utc_now(), lease_id),
+            )
+            self._persist_graph(graph, connection)
+            payload = {
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "lease_id": lease_id,
+                "worker_id": lease["worker_id"],
+                "new_status": node.status.value,
+                "reason": reason,
+                "claim_ceiling": "shadow lease released; task node remains uncompleted and ready for a real worker",
+            }
+            self.ledger.append("agentic_node_shadow_lease_released", payload, connection)
+            return payload
 
     def fail_node(
         self,
