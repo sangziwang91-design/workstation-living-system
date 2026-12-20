@@ -15283,7 +15283,15 @@ class LivingSystem:
         result = self.tools.execute(action)
         evaluation = self.evaluator.evaluate(action, result)
         final_success = bool(evaluation["accepted"])
-        final_status = ActionStatus.SUCCEEDED if final_success else ActionStatus.FAILED
+        if final_success:
+            final_status = ActionStatus.SUCCEEDED
+        elif result.observed_side_effect:
+            # The tool may have changed the outside world even though its
+            # output failed acceptance. Quarantine instead of calling it a
+            # clean failure that a future cycle could safely replay.
+            final_status = ActionStatus.UNKNOWN_SIDE_EFFECT
+        else:
+            final_status = ActionStatus.FAILED
         payload = {"result": result.to_dict(), "evaluation": evaluation}
         with self.db.transaction() as connection:
             connection.execute(
