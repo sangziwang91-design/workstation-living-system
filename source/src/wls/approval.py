@@ -170,7 +170,13 @@ class ApprovalManager:
             raise KeyError(approval_id)
         return dict(row)
 
-    def validate_and_consume(self, action: ActionSpec, approval_id: str) -> bool:
+    def validate_and_consume(
+        self,
+        action: ActionSpec,
+        approval_id: str,
+        *,
+        claim_action: bool = False,
+    ) -> bool:
         with self.db.transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
@@ -204,8 +210,19 @@ class ApprovalManager:
             if not hmac.compare_digest(expected, row["signature"]):
                 return False
             consumed_at = utc_now()
+            if claim_action:
+                claimed = connection.execute(
+                    """
+                    UPDATE actions
+                    SET status='RUNNING',started_at=?,error=NULL
+                    WHERE action_id=? AND status='APPROVED' AND approval_id=?
+                    """,
+                    (consumed_at, action.action_id, approval_id),
+                ).rowcount
+                if claimed != 1:
+                    return False
             connection.execute(
-                "UPDATE approvals SET consumed_at=? WHERE approval_id=?",
+                "UPDATE approvals SET consumed_at=? WHERE approval_id=? AND consumed_at IS NULL",
                 (consumed_at, approval_id),
             )
             self.ledger.append(
@@ -213,4 +230,15 @@ class ApprovalManager:
                 {"approval_id": approval_id, "action_id": action.action_id},
                 connection,
             )
+            if claim_action:
+                self.ledger.append(
+                    "action_started",
+                    {
+                        "action_id": action.action_id,
+                        "tool": action.tool,
+                        "approval_id": approval_id,
+                        "claim": "approval consumption and RUNNING claim committed atomically",
+                    },
+                    connection,
+                )
             return True
