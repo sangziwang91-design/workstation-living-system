@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import json
+import math
 import os
 import re
 
@@ -167,6 +168,12 @@ class OpenAICompatibleProvider(PlanningProvider):
     def __init__(self, settings: dict[str, Any]):
         self.base_url = str(settings.get("base_url", "https://api.openai.com/v1")).rstrip("/")
         parsed = urlparse(self.base_url)
+        base_path = parsed.path or ""
+        safe_base_path = (
+            re.fullmatch(r"/?[A-Za-z0-9._~/-]*", base_path) is not None
+            and "//" not in base_path
+            and all(part not in {".", ".."} for part in base_path.split("/"))
+        )
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
@@ -174,8 +181,9 @@ class OpenAICompatibleProvider(PlanningProvider):
             or parsed.password
             or parsed.query
             or parsed.fragment
+            or not safe_base_path
         ):
-            raise ValueError("invalid provider base_url")
+            raise ValueError("invalid or unsafe provider base_url")
         if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("non-local provider endpoints require HTTPS")
         self.remote_endpoint = parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
@@ -185,11 +193,25 @@ class OpenAICompatibleProvider(PlanningProvider):
         self.endpoint_url = f"{self.base_url}{self.endpoint_path}"
         # Import consent is LOCAL consent, not third-party model disclosure.
         self.allow_owner_context_remote = settings.get("allow_owner_context_remote") is True
-        self.model = str(settings.get("model", ""))
+        self.privacy = str(settings.get("privacy", "local_only"))
+        self.cost_class = str(settings.get("cost_class", "unknown"))
+        self.max_cost_class = str(settings.get("max_cost_class", "unknown"))
+        self.paid = settings.get("paid")
+        self.model = str(settings.get("model", "")).strip()
         self.api_key_env = str(settings.get("api_key_env", "OPENAI_API_KEY"))
         self.timeout = float(settings.get("timeout_seconds", 60.0))
+        self.max_input_bytes = int(settings.get("max_input_bytes", 65536))
+        self.max_output_tokens = int(settings.get("max_output_tokens", 1024))
         if not self.model:
             raise ValueError("provider model is required")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,70}_API_KEY", self.api_key_env):
+            raise ValueError("api_key_env must name a dedicated *_API_KEY secret")
+        if not math.isfinite(self.timeout) or not 0.2 <= self.timeout <= 180:
+            raise ValueError("provider timeout must be finite and within 0.2..180 seconds")
+        if not 1024 <= self.max_input_bytes <= 1_048_576:
+            raise ValueError("max_input_bytes must be within 1024..1048576")
+        if not 1 <= self.max_output_tokens <= 8192:
+            raise ValueError("max_output_tokens must be within 1..8192")
 
     @staticmethod
     def _validate_endpoint_path(value: Any) -> str:
@@ -272,6 +294,16 @@ class OpenAICompatibleProvider(PlanningProvider):
             raise PermissionError(
                 "private WLS context requires explicit remote disclosure opt-in"
             )
+        if self.remote_endpoint and (
+            self.privacy != "external_allowed"
+            or self.cost_class != "free"
+            or self.max_cost_class != "free"
+            or self.paid is not False
+        ):
+            raise PermissionError(
+                "remote inference requires explicit external_allowed privacy "
+                "and a declared free-only cost ceiling"
+            )
         api_key = os.environ.get(self.api_key_env)
         if not api_key:
             raise RuntimeError(f"missing API key environment variable: {self.api_key_env}")
@@ -292,25 +324,33 @@ class OpenAICompatibleProvider(PlanningProvider):
             "Return one JSON object with keys rationale, actions, memory_ids, world_fact_ids, unknowns. "
             "Every action must have tool, arguments, purpose, expected_result, risk, goal_id, skill_id, acceptance."
         )
+        serialized_context = json.dumps(context, ensure_ascii=False, sort_keys=True)
+        if len(serialized_context.encode("utf-8")) > self.max_input_bytes:
+            raise ValueError("planner context exceeds configured max_input_bytes")
         body = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False, sort_keys=True)},
+                {"role": "user", "content": serialized_context},
             ],
             "temperature": 0,
+            "max_tokens": self.max_output_tokens,
             "response_format": {"type": "json_object"},
         }
+        request_body = json.dumps(body).encode("utf-8")
         request = Request(
             self.endpoint_url,
-            data=json.dumps(body).encode("utf-8"),
+            data=request_body,
             method="POST",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         )
         opener = build_opener(NoRedirect)
         try:
             with opener.open(request, timeout=self.timeout) as response:
-                raw = json.loads(response.read().decode("utf-8"))
+                response_bytes = response.read(4 * 1024 * 1024 + 1)
+                if len(response_bytes) > 4 * 1024 * 1024:
+                    raise ValueError("provider response exceeds 4 MiB")
+                raw = json.loads(response_bytes.decode("utf-8"))
             content = raw["choices"][0]["message"]["content"]
             return json.loads(content)
         except (URLError, OSError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
