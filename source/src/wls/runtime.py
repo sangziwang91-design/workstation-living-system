@@ -3934,15 +3934,19 @@ class LivingSystem:
         failed_or_rejected = self._patch_mission_promoted_skill_failed_action_count(
             skill_id
         )
+        unknown_side_effects = self._patch_mission_promoted_skill_unknown_action_count(
+            skill_id
+        )
         recoveries = self._patch_mission_promoted_skill_recovery_outcomes(skill_id)
         recovery_count = len(recoveries)
+        unresolved_outcomes = failed_or_rejected + unknown_side_effects
         unrecovered_failed_or_rejected = max(0, failed_or_rejected - recovery_count)
-        if successes and failed_or_rejected == 0:
+        if successes and unresolved_outcomes == 0:
             level = "outcome_supported"
             delta = 0.15
             reason = "owner-approved promoted-skill actions have succeeded with no later failed or rejected candidates"
-        elif successes and failed_or_rejected > 0:
-            if recovery_count >= failed_or_rejected:
+        elif successes and unresolved_outcomes > 0:
+            if recovery_count >= unresolved_outcomes:
                 level = "recovered_outcome_supported"
                 delta = 0.12
                 reason = (
@@ -3962,10 +3966,10 @@ class LivingSystem:
                 level = "mixed_outcome"
                 delta = 0.05
                 reason = "successful promoted-skill outcomes exist, but later failed or rejected candidates reduce confidence"
-        elif failed_or_rejected > 0:
+        elif unresolved_outcomes > 0:
             level = "confidence_withheld"
             delta = -0.1
-            reason = "failed or rejected promoted-skill candidates exist without successful promoted outcomes"
+            reason = "failed, rejected, or unresolved side-effect promoted-skill candidates exist without successful promoted outcomes"
         else:
             level = "no_promoted_outcome_evidence"
             delta = 0.0
@@ -3976,6 +3980,8 @@ class LivingSystem:
             "confidence_delta": delta,
             "success_count": len(successes),
             "failed_or_rejected_count": failed_or_rejected,
+            "unknown_side_effect_count": unknown_side_effects,
+            "unresolved_outcome_count": unresolved_outcomes,
             "recovery_count": recovery_count,
             "unrecovered_failed_or_rejected_count": unrecovered_failed_or_rejected,
             "latest_success_action_id": latest.get("action_id") if latest else None,
@@ -3994,8 +4000,32 @@ class LivingSystem:
         rows = self.db.query_all(
             """
             SELECT arguments_json,status FROM actions
-            WHERE status IN ('FAILED','REJECTED','UNKNOWN_SIDE_EFFECT')
+            WHERE status IN ('FAILED','REJECTED')
               AND arguments_json LIKE ?
+            """,
+            (f"%{skill_id}%",),
+        )
+        count = 0
+        for row in rows:
+            try:
+                arguments = json.loads(str(row["arguments_json"]))
+            except json.JSONDecodeError:
+                continue
+            metadata = arguments.get("patch_mission_approved_skill_candidate")
+            if not isinstance(metadata, dict):
+                continue
+            if metadata.get("skill_id") != skill_id:
+                continue
+            if metadata.get("skill_status") != CandidateStatus.PROMOTED.value:
+                continue
+            count += 1
+        return count
+
+    def _patch_mission_promoted_skill_unknown_action_count(self, skill_id: str) -> int:
+        rows = self.db.query_all(
+            """
+            SELECT arguments_json FROM actions
+            WHERE status='UNKNOWN_SIDE_EFFECT' AND arguments_json LIKE ?
             """,
             (f"%{skill_id}%",),
         )
