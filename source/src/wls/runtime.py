@@ -8490,7 +8490,7 @@ class LivingSystem:
                 f"graph_id={graph_id}",
                 f"node_id={node_id}",
                 f"lease_id={lease_id}",
-                f"worker_id={lease_row['worker_id']}",
+                f"worker_id={lease_worker_id}",
                 f"node_attempt={node.attempts}",
                 f"approval_gate={approval_gate}",
                 f"reason={reason}",
