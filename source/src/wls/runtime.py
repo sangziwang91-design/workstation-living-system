@@ -15491,6 +15491,29 @@ class LivingSystem:
     ) -> None:
         if resolution not in {"SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"}:
             raise ValueError("invalid resolution")
+        if not isinstance(evidence, dict) or not evidence:
+            raise ValueError("resolution requires a non-empty evidence object")
+        if resolution == "RETRY_SAFE":
+            required = ("verification_method", "evidence_ref", "verified_by")
+            if (
+                evidence.get("no_side_effect_verified") is not True
+                or any(
+                    not isinstance(evidence.get(key), str)
+                    or not evidence[key].strip()
+                    for key in required
+                )
+            ):
+                raise ValueError(
+                    "RETRY_SAFE requires no_side_effect_verified=true, "
+                    "verification_method, evidence_ref, and verified_by"
+                )
+        elif not any(
+            isinstance(evidence.get(key), str) and evidence[key].strip()
+            for key in ("owner_note", "evidence_ref", "resolution_reason")
+        ):
+            raise ValueError(
+                "resolution evidence requires owner_note, evidence_ref, or resolution_reason"
+            )
         row = self.db.query_one("SELECT * FROM actions WHERE action_id=?", (action_id,))
         if row is None or row["status"] != ActionStatus.UNKNOWN_SIDE_EFFECT.value:
             raise ValueError("action is not awaiting unknown-side-effect resolution")
