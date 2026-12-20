@@ -15524,15 +15524,30 @@ class LivingSystem:
             status = resolution
             finished_at = utc_now()
         with self.db.transaction() as connection:
-            connection.execute(
-                "UPDATE actions SET status=?,finished_at=?,error=? WHERE action_id=?",
-                (
-                    status,
-                    finished_at,
-                    json.dumps(evidence, ensure_ascii=False),
-                    action_id,
-                ),
-            )
+            if resolution == "RETRY_SAFE":
+                connection.execute(
+                    """
+                    UPDATE actions
+                    SET status=?,started_at=NULL,finished_at=NULL,result_json=NULL,
+                        approval_id=NULL,error=?
+                    WHERE action_id=?
+                    """,
+                    (
+                        status,
+                        json.dumps(evidence, ensure_ascii=False),
+                        action_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    "UPDATE actions SET status=?,finished_at=?,error=? WHERE action_id=?",
+                    (
+                        status,
+                        finished_at,
+                        json.dumps(evidence, ensure_ascii=False),
+                        action_id,
+                    ),
+                )
             self.ledger.append(
                 "unknown_action_resolved",
                 {
