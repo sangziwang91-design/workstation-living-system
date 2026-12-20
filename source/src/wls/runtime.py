@@ -15324,41 +15324,53 @@ class LivingSystem:
             self.cognition.attach_plan(cycle_id, plan, connection)
 
     def _record_plan_skill_outcomes(self, plan_id: str) -> None:
-        rows = self.db.query_all(
-            """
-            SELECT skill_id,status FROM actions
-            WHERE plan_id=? AND skill_id IS NOT NULL
-            ORDER BY rowid
-            """,
+        plan_row = self.db.query_one(
+            "SELECT plan_json FROM plans WHERE plan_id=?", (plan_id,)
+        )
+        if plan_row is None:
+            return
+        plan_payload = json.loads(str(plan_row["plan_json"]))
+        plan_actions = plan_payload.get("actions", [])
+        action_rows = self.db.query_all(
+            "SELECT action_id,skill_id,status FROM actions WHERE plan_id=?",
             (plan_id,),
         )
-        grouped: dict[str, list[str]] = {}
-        for row in rows:
-            grouped.setdefault(str(row["skill_id"]), []).append(
-                str(row["status"]).upper()
-            )
-        unresolved = {
-            ActionStatus.UNKNOWN_SIDE_EFFECT.value,
-            ActionStatus.WAITING_APPROVAL.value,
-            ActionStatus.APPROVED.value,
-            ActionStatus.RUNNING.value,
-            ActionStatus.PLANNED.value,
-            ActionStatus.REJECTED.value,
-            ActionStatus.CANCELLED.value,
+        action_state = {
+            str(row["action_id"]): {
+                "skill_id": str(row["skill_id"]) if row["skill_id"] else None,
+                "status": str(row["status"]).upper(),
+            }
+            for row in action_rows
         }
-        for skill_id, statuses in grouped.items():
-            if not statuses or any(status in unresolved for status in statuses):
+        grouped: dict[str, list[bool | None]] = {}
+        blocked_reason: str | None = None
+        for item in plan_actions:
+            if not isinstance(item, dict) or not item.get("action_id"):
                 continue
-            if all(status == ActionStatus.SUCCEEDED.value for status in statuses):
-                success = True
-            elif all(
-                status in {ActionStatus.SUCCEEDED.value, ActionStatus.FAILED.value}
-                for status in statuses
-            ) and ActionStatus.FAILED.value in statuses:
-                success = False
-            else:
+            action_id = str(item["action_id"])
+            state = action_state.get(action_id)
+            if state is None:
                 continue
-            self.skills.record_plan_outcome(plan_id, skill_id, success)
+            skill_id = str(item.get("skill_id") or state["skill_id"] or "")
+            if blocked_reason is not None:
+                if blocked_reason != ActionStatus.FAILED.value and skill_id:
+                    grouped.setdefault(skill_id, []).append(None)
+                continue
+            status = state["status"]
+            if skill_id:
+                known = (
+                    True if status == ActionStatus.SUCCEEDED.value
+                    else False if status == ActionStatus.FAILED.value
+                    else None
+                )
+                grouped.setdefault(skill_id, []).append(known)
+            if status != ActionStatus.SUCCEEDED.value:
+                blocked_reason = status
+        for skill_id, results in grouped.items():
+            if results and all(result is not None for result in results):
+                self.skills.record_plan_outcome(
+                    plan_id, skill_id, all(bool(result) for result in results)
+                )
 
     def _execute_plan(self, plan: Plan) -> list[dict[str, Any]]:
         outcomes: list[dict[str, Any]] = []
