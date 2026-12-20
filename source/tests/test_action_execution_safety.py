@@ -179,3 +179,48 @@ def test_plan_actions_and_recovery_preserve_order_after_approval_gate(tmp_path) 
     assert runtime.db.query_one(
         "SELECT status FROM actions WHERE action_id=?", (second.action_id,)
     )["status"] == "SUCCEEDED"
+
+
+def test_run_command_working_directory_is_confined_to_write_roots(tmp_path) -> None:
+    config = default_config(tmp_path / "home")
+    config.tool_policy["allowed_commands"] = ["python"]
+    policy = PolicyEngine(config)
+    action = ActionSpec(
+        tool="run_command",
+        arguments={"command": ["python", "-c", "pass"], "cwd": str(tmp_path)},
+        purpose="Run a bounded command",
+        expected_result="Command exits successfully",
+        risk=RiskLevel.HIGH,
+        acceptance=["output returncode is zero"],
+    )
+
+    try:
+        policy.validate_arguments(action)
+    except PermissionError as exc:
+        assert "outside allowed_write_roots" in str(exc)
+    else:
+        raise AssertionError("command cwd outside allowed roots was accepted")
+
+
+def test_write_file_hard_byte_cap_cannot_be_overridden_by_model_argument(tmp_path) -> None:
+    config = default_config(tmp_path / "home")
+    registry = ToolRegistry(PolicyEngine(config))
+    target = config.sandbox_path / "bounded-output.txt"
+    action = ActionSpec(
+        tool="write_file",
+        arguments={
+            "path": str(target),
+            "content": "x" * (10 * 1024 * 1024 + 1),
+            "max_bytes": 2**31,
+        },
+        purpose="Write a bounded output",
+        expected_result="The file is written",
+        risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
+    )
+
+    result = registry.execute(action)
+
+    assert result.success is False
+    assert "content exceeds max_bytes" in str(result.error)
+    assert not target.exists()
