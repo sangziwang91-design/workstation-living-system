@@ -15572,6 +15572,7 @@ class LivingSystem:
         if row is None:
             raise KeyError(action_id)
         if row["status"] == ActionStatus.SUCCEEDED.value:
+            self._record_plan_skill_outcomes(str(row["plan_id"]))
             approval_id = row["approval_id"]
             binding = self.db.query_one(
                 """
@@ -15614,6 +15615,7 @@ class LivingSystem:
         action = self._action_from_row(row)
         result = self._execute_action(action, approval_id=approval_id)
         self._refresh_plan_status(str(row["plan_id"]))
+        self._record_plan_skill_outcomes(str(row["plan_id"]))
         if result.get("success"):
             binding = self.db.query_one(
                 """
