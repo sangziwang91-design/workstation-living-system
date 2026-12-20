@@ -161,6 +161,32 @@ class PolicyEngine:
             executable = Path(command[0]).name.lower()
             if executable not in allowed and command[0].lower() not in allowed:
                 raise PermissionError(f"command not allowlisted: {command[0]}")
+            if len(command) > 64 or any(len(item) > 4096 for item in command):
+                raise ValueError("command arguments exceed the configured bounds")
+            if sum(len(item.encode("utf-8")) for item in command) > 16_384:
+                raise ValueError("command payload exceeds 16 KiB")
+            raw_cwd = action.arguments.get("cwd")
+            if raw_cwd is not None:
+                if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+                    raise ValueError("command cwd must be a non-empty path")
+                candidate_cwd = Path(raw_cwd).expanduser().resolve(strict=True)
+                write_roots = [
+                    Path(item).expanduser().resolve()
+                    for item in policy.get("allowed_write_roots", [])
+                ]
+                if not any(self._contained(candidate_cwd, root) for root in write_roots):
+                    raise PermissionError("command cwd is outside allowed_write_roots")
+                secret_dir = self.config.secret_path.parent.resolve(strict=False)
+                private_roots = (
+                    self.config.db_path.parent,
+                    self.config.home_path / "logs",
+                    self.config.home_path / "snapshots",
+                )
+                if self._contained(candidate_cwd, secret_dir) or any(
+                    self._contained(candidate_cwd, root.resolve(strict=False))
+                    for root in private_roots
+                ):
+                    raise PermissionError("command cwd targets private WLS runtime state")
         if action.tool == "create_github_pull_request":
             for field in ("owner", "repo", "title", "body", "base", "head"):
                 value = action.arguments.get(field)
