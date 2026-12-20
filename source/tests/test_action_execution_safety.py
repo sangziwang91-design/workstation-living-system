@@ -87,3 +87,35 @@ def test_approval_consumption_and_running_claim_are_atomic(tmp_path) -> None:
     assert runtime.approvals.validate_and_consume(
         action, approval_id, claim_action=True
     ) is False
+
+
+def test_unknown_side_effect_retry_requires_explicit_reconciliation_evidence(tmp_path) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    action = _insert_waiting_write_action(
+        runtime, runtime.config.sandbox_path / "unknown-effect.txt", "payload"
+    )
+    runtime.db.execute(
+        "UPDATE actions SET status='UNKNOWN_SIDE_EFFECT' WHERE action_id=?",
+        (action.action_id,),
+    )
+
+    try:
+        runtime.resolve_unknown_action(action.action_id, "RETRY_SAFE", {})
+    except ValueError as exc:
+        assert "no_side_effect_verified" in str(exc)
+    else:
+        raise AssertionError("empty retry evidence was accepted")
+
+    evidence = {
+        "no_side_effect_verified": True,
+        "verification_method": "remote_state_check",
+        "evidence_ref": "reconciliation://owner-check/001",
+        "verified_by": "owner",
+    }
+    runtime.resolve_unknown_action(action.action_id, "RETRY_SAFE", evidence)
+
+    row = runtime.db.query_one(
+        "SELECT status,error FROM actions WHERE action_id=?", (action.action_id,)
+    )
+    assert row["status"] == "PLANNED"
+    assert "no_side_effect_verified" in row["error"]
