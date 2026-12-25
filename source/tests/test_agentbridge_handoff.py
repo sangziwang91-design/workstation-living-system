@@ -410,3 +410,23 @@ def test_mailbox_disposition_does_not_overwrite_existing_processed_entry(
         mailbox.mark_processed("disposition-task")
     assert source.is_file()
     assert target.read_text(encoding="utf-8") == "preserve existing disposition"
+
+
+
+def test_write_artifact_chunk_rejects_existing_symlink_even_when_bytes_match(
+    tmp_path: Path,
+) -> None:
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    chunk_dir = mailbox.root / "artifact_chunks" / "linked-chunk"
+    chunk_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"same-data")
+    chunk = chunk_dir / "00000000.chunk"
+    try:
+        chunk.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    with pytest.raises(ValueError, match="cannot be a symlink"):
+        mailbox.write_artifact_chunk("linked-chunk", 0, b"same-data")
+    assert chunk.is_symlink()
+    assert outside.read_bytes() == b"same-data"
