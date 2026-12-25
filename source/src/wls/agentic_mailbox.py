@@ -189,6 +189,8 @@ class AgenticFileMailbox:
         chunk_dir = self._artifact_chunk_dir(artifact_id)
         chunk_dir.mkdir(parents=True, exist_ok=True)
         target = chunk_dir / f"{sequence:08d}.chunk"
+        if target.is_symlink():
+            raise ValueError("artifact chunk cannot be a symlink")
         if target.exists():
             if target.read_bytes() == data:
                 return target
