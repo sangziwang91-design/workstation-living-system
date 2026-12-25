@@ -193,7 +193,7 @@ class AgenticFileMailbox:
             if target.read_bytes() == data:
                 return target
             raise FileExistsError(f"artifact chunk collision: {artifact_id}:{sequence}")
-        _atomic_write_bytes(target, data)
+        _atomic_create_bytes(target, data)
         return target
 
     def finalize_artifact(
@@ -233,7 +233,19 @@ class AgenticFileMailbox:
                 raise ValueError(
                     f"artifact digest mismatch: actual={actual} expected={expected}"
                 )
-            os.replace(temporary, artifact_path)
+            try:
+                os.link(temporary, artifact_path)
+            except FileExistsError:
+                if artifact_path.is_symlink():
+                    raise FileExistsError("finalized artifact cannot be a symlink")
+                existing_hasher = hashlib.sha256()
+                with artifact_path.open("rb") as existing_file:
+                    for block in iter(lambda: existing_file.read(1024 * 1024), b""):
+                        existing_hasher.update(block)
+                if existing_hasher.hexdigest() != actual:
+                    raise FileExistsError(
+                        f"finalized artifact collision: {artifact_id}"
+                    )
         finally:
             temporary.unlink(missing_ok=True)
         manifest = {
