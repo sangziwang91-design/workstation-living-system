@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from wls.agentic_mailbox import AgenticFileMailbox, ResultEnvelope
@@ -265,3 +267,82 @@ def test_finalize_artifact_replaces_symlink_targets_without_following_them(
     assert artifact.read_bytes() == data
     assert manifest.is_file() and not manifest.is_symlink()
     assert result["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_concurrent_message_id_writers_never_overwrite_each_other(tmp_path: Path) -> None:
+    from wls.agentic_mailbox import TaskEnvelope
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    barrier = Barrier(2)
+
+    def write(instruction: str) -> str:
+        task = TaskEnvelope.create(
+            message_id="concurrent-task",
+            graph_id="graph",
+            node_id="node",
+            lease_id="lease",
+            sender="LivingSystem.AgenticHarness",
+            recipient="agentbridge",
+            payload={"instruction": instruction},
+        )
+        barrier.wait()
+        try:
+            mailbox.write_task(task)
+            return "written"
+        except FileExistsError:
+            return "collision"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(write, ("inspect", "delete")))
+
+    assert sorted(outcomes) == ["collision", "written"]
+    saved = mailbox.read_task("concurrent-task")
+    assert saved.payload["instruction"] in {"inspect", "delete"}
+
+
+def test_concurrent_artifact_chunk_writers_never_overwrite_each_other(
+    tmp_path: Path,
+) -> None:
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    barrier = Barrier(2)
+
+    def write(data: bytes) -> str:
+        barrier.wait()
+        try:
+            mailbox.write_artifact_chunk("concurrent-artifact", 0, data)
+            return "written"
+        except FileExistsError:
+            return "collision"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(write, (b"first", b"second")))
+
+    assert sorted(outcomes) == ["collision", "written"]
+    saved = (
+        mailbox.root / "artifact_chunks" / "concurrent-artifact" / "00000000.chunk"
+    ).read_bytes()
+    assert saved in {b"first", b"second"}
+
+
+def test_finalize_artifact_does_not_replace_an_existing_conflicting_artifact(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    data = b"original"
+    mailbox.write_artifact_chunk("immutable-artifact", 0, data)
+    first = mailbox.finalize_artifact(
+        "immutable-artifact",
+        chunk_count=1,
+        expected_sha256=hashlib.sha256(data).hexdigest(),
+    )
+    artifact = Path(first["path"])
+    artifact.write_bytes(b"externally changed")
+    with pytest.raises(FileExistsError, match="collision"):
+        mailbox.finalize_artifact(
+            "immutable-artifact",
+            chunk_count=1,
+            expected_sha256=hashlib.sha256(data).hexdigest(),
+        )
+    assert artifact.read_bytes() == b"externally changed"
