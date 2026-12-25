@@ -184,3 +184,84 @@ def test_mailbox_exact_result_retry_preserves_original_and_rejects_collision(tmp
     with pytest.raises(FileExistsError, match="message_id collision"):
         mailbox.write_result(changed)
     assert first.read_bytes() == original_bytes
+
+
+def test_mailbox_task_write_does_not_follow_predictable_temp_symlink(
+    tmp_path: Path,
+) -> None:
+    from wls.agentic_mailbox import TaskEnvelope
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    target = mailbox.root / "tasks" / "safe-task.json"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched", encoding="utf-8")
+    predictable = target.with_suffix(".json.tmp")
+    try:
+        predictable.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    task = TaskEnvelope.create(
+        message_id="safe-task",
+        graph_id="graph",
+        node_id="node",
+        lease_id="lease",
+        sender="LivingSystem.AgenticHarness",
+        recipient="agentbridge",
+        payload={"instruction": "inspect"},
+    )
+    mailbox.write_task(task)
+    assert outside.read_text(encoding="utf-8") == "untouched"
+    assert predictable.is_symlink()
+    assert mailbox.read_task("safe-task") == task
+
+
+def test_mailbox_chunk_write_does_not_follow_predictable_temp_symlink(
+    tmp_path: Path,
+) -> None:
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    target = mailbox.root / "artifact_chunks" / "artifact" / "00000000.chunk"
+    target.parent.mkdir(parents=True)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"untouched")
+    predictable = target.with_suffix(".chunk.tmp")
+    try:
+        predictable.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    mailbox.write_artifact_chunk("artifact", 0, b"chunk-data")
+    assert outside.read_bytes() == b"untouched"
+    assert predictable.is_symlink()
+    assert target.read_bytes() == b"chunk-data"
+
+
+def test_finalize_artifact_replaces_symlink_targets_without_following_them(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    data = b"finalized-artifact"
+    mailbox.write_artifact_chunk("artifact", 0, data)
+    artifact = mailbox.root / "artifacts" / "artifact.bin"
+    predictable = artifact.with_suffix(".bin.tmp")
+    manifest = artifact.with_suffix(".manifest.json")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched", encoding="utf-8")
+    try:
+        predictable.symlink_to(outside)
+        manifest.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    result = mailbox.finalize_artifact(
+        "artifact",
+        chunk_count=1,
+        expected_sha256=hashlib.sha256(data).hexdigest(),
+    )
+    assert outside.read_text(encoding="utf-8") == "untouched"
+    assert predictable.is_symlink()
+    assert artifact.read_bytes() == data
+    assert manifest.is_file() and not manifest.is_symlink()
+    assert result["sha256"] == hashlib.sha256(data).hexdigest()

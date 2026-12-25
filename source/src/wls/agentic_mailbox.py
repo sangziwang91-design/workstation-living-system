@@ -6,6 +6,7 @@ from typing import Any
 import hashlib
 import json
 import os
+import tempfile
 
 from .schemas import digest_json
 
@@ -96,6 +97,29 @@ class ResultEnvelope:
         return asdict(self)
 
 
+def _atomic_write_bytes(target: Path, content: bytes) -> None:
+    """Write through an exclusive random temp file in the destination directory."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    _atomic_write_bytes(target, content.encode("utf-8"))
+
+
 class AgenticFileMailbox:
     """Local file transport for agentic handoffs, not canonical runtime state."""
 
@@ -148,9 +172,7 @@ class AgenticFileMailbox:
             if target.read_bytes() == data:
                 return target
             raise FileExistsError(f"artifact chunk collision: {artifact_id}:{sequence}")
-        temporary = target.with_suffix(".chunk.tmp")
-        temporary.write_bytes(data)
-        os.replace(temporary, target)
+        _atomic_write_bytes(target, data)
         return target
 
     def finalize_artifact(
@@ -166,20 +188,31 @@ class AgenticFileMailbox:
         chunk_dir = self._artifact_chunk_dir(artifact_id)
         artifact_path = self._artifact_path(artifact_id)
         hasher = hashlib.sha256()
-        temporary = artifact_path.with_suffix(".bin.tmp")
-        with temporary.open("wb") as output:
-            for sequence in range(chunk_count):
-                chunk = chunk_dir / f"{sequence:08d}.chunk"
-                if not chunk.is_file():
-                    raise ValueError(f"missing artifact chunk: {artifact_id}:{sequence}")
-                data = chunk.read_bytes()
-                hasher.update(data)
-                output.write(data)
-        actual = hasher.hexdigest()
-        if actual != expected:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{artifact_path.name}.",
+            suffix=".tmp",
+            dir=artifact_path.parent,
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                for sequence in range(chunk_count):
+                    chunk = chunk_dir / f"{sequence:08d}.chunk"
+                    if not chunk.is_file():
+                        raise ValueError(f"missing artifact chunk: {artifact_id}:{sequence}")
+                    data = chunk.read_bytes()
+                    hasher.update(data)
+                    output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            actual = hasher.hexdigest()
+            if actual != expected:
+                raise ValueError(
+                    f"artifact digest mismatch: actual={actual} expected={expected}"
+                )
+            os.replace(temporary, artifact_path)
+        finally:
             temporary.unlink(missing_ok=True)
-            raise ValueError(f"artifact digest mismatch: actual={actual} expected={expected}")
-        os.replace(temporary, artifact_path)
         manifest = {
             "artifact_id": artifact_id,
             "chunk_count": chunk_count,
@@ -188,9 +221,9 @@ class AgenticFileMailbox:
             "finalized": True,
         }
         manifest_path = artifact_path.with_suffix(".manifest.json")
-        manifest_path.write_text(
+        _atomic_write_text(
+            manifest_path,
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         return {**manifest, "manifest_path": str(manifest_path)}
 
@@ -201,9 +234,7 @@ class AgenticFileMailbox:
             if target.read_text(encoding="utf-8") == serialized:
                 return target
             raise FileExistsError(f"message_id collision: {message_id}")
-        temporary = target.with_suffix(".json.tmp")
-        temporary.write_text(serialized, encoding="utf-8")
-        os.replace(temporary, target)
+        _atomic_write_text(target, serialized)
         return target
 
     def _read(self, box: str, message_id: str) -> dict[str, Any]:
