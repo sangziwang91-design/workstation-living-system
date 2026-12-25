@@ -160,13 +160,22 @@ class AgenticFileMailbox:
     def mark_processed(self, message_id: str, *, result: bool = False) -> Path:
         source = self._path("results" if result else "tasks", message_id)
         target = self._path("processed", message_id)
-        os.replace(source, target)
-        return target
+        return self._move_no_replace(source, target)
 
     def reject(self, message_id: str, *, result: bool = False) -> Path:
         source = self._path("results" if result else "tasks", message_id)
         target = self._path("rejected", message_id)
-        os.replace(source, target)
+        return self._move_no_replace(source, target)
+
+    @staticmethod
+    def _move_no_replace(source: Path, target: Path) -> Path:
+        """Move a mailbox entry without overwriting an existing disposition."""
+        try:
+            os.link(source, target)
+        except FileExistsError:
+            if target.is_symlink() or target.read_bytes() != source.read_bytes():
+                raise FileExistsError(f"mailbox disposition collision: {target.name}")
+        source.unlink()
         return target
 
     def write_artifact_chunk(
@@ -210,8 +219,10 @@ class AgenticFileMailbox:
             with os.fdopen(descriptor, "wb") as output:
                 for sequence in range(chunk_count):
                     chunk = chunk_dir / f"{sequence:08d}.chunk"
-                    if not chunk.is_file():
-                        raise ValueError(f"missing artifact chunk: {artifact_id}:{sequence}")
+                    if chunk.is_symlink() or not chunk.is_file():
+                        raise ValueError(
+                            f"missing or symlinked artifact chunk: {artifact_id}:{sequence}"
+                        )
                     data = chunk.read_bytes()
                     hasher.update(data)
                     output.write(data)
@@ -266,23 +277,32 @@ class AgenticFileMailbox:
             for char in message_id
         ):
             raise ValueError("unsafe message_id")
-        path = (self.root / box / f"{message_id}.json").resolve()
-        if self.root not in path.parents:
-            raise ValueError("mailbox path escape")
+        directory = self.root / box
+        if directory.is_symlink() or directory.resolve() != directory:
+            raise ValueError("mailbox directory is symlinked")
+        path = directory / f"{message_id}.json"
+        if path.is_symlink():
+            raise ValueError("mailbox message cannot be a symlink")
         return path
 
     def _artifact_chunk_dir(self, artifact_id: str) -> Path:
         safe = self._safe_artifact_id(artifact_id)
-        path = (self.root / "artifact_chunks" / safe).resolve()
-        if self.root not in path.parents:
-            raise ValueError("artifact chunk path escape")
+        parent = self.root / "artifact_chunks"
+        if parent.is_symlink() or parent.resolve() != parent:
+            raise ValueError("artifact chunk root is symlinked")
+        path = parent / safe
+        if path.is_symlink():
+            raise ValueError("artifact chunk directory cannot be a symlink")
         return path
 
     def _artifact_path(self, artifact_id: str) -> Path:
         safe = self._safe_artifact_id(artifact_id)
-        path = (self.root / "artifacts" / f"{safe}.bin").resolve()
-        if self.root not in path.parents:
-            raise ValueError("artifact path escape")
+        parent = self.root / "artifacts"
+        if parent.is_symlink() or parent.resolve() != parent:
+            raise ValueError("artifact directory is symlinked")
+        path = parent / f"{safe}.bin"
+        if path.is_symlink():
+            raise ValueError("artifact file cannot be a symlink")
         return path
 
     @staticmethod
