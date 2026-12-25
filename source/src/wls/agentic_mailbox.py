@@ -233,6 +233,9 @@ class AgenticFileMailbox:
             "finalized": True,
         }
         manifest_path = artifact_path.with_suffix(".manifest.json")
+        # Remove a pre-existing symlink itself, never write through its target.
+        if manifest_path.is_symlink():
+            manifest_path.unlink()
         _atomic_write_text(
             manifest_path,
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
