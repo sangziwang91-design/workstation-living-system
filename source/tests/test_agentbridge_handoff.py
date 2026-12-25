@@ -346,3 +346,67 @@ def test_finalize_artifact_does_not_replace_an_existing_conflicting_artifact(
             expected_sha256=hashlib.sha256(data).hexdigest(),
         )
     assert artifact.read_bytes() == b"externally changed"
+
+
+
+def test_mailbox_rejects_message_symlink_even_when_target_stays_inside_root(
+    tmp_path: Path,
+) -> None:
+    from wls.agentic_mailbox import TaskEnvelope
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    task = TaskEnvelope.create(
+        message_id="original", graph_id="graph", node_id="node",
+        lease_id="lease", sender="LivingSystem.AgenticHarness",
+        recipient="agentbridge", payload={"instruction": "inspect"},
+    )
+    original = mailbox.write_task(task)
+    alias = mailbox.root / "tasks" / "alias.json"
+    try:
+        alias.symlink_to(original)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    with pytest.raises(ValueError, match="cannot be a symlink"):
+        mailbox.read_task("alias")
+
+
+def test_finalize_artifact_rejects_symlinked_chunk(tmp_path: Path) -> None:
+    import hashlib
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    chunk_dir = mailbox.root / "artifact_chunks" / "linked-artifact"
+    chunk_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"external data")
+    chunk = chunk_dir / "00000000.chunk"
+    try:
+        chunk.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    with pytest.raises(ValueError, match="symlinked artifact chunk"):
+        mailbox.finalize_artifact(
+            "linked-artifact",
+            chunk_count=1,
+            expected_sha256=hashlib.sha256(b"external data").hexdigest(),
+        )
+    assert not (mailbox.root / "artifacts" / "linked-artifact.bin").exists()
+
+
+def test_mailbox_disposition_does_not_overwrite_existing_processed_entry(
+    tmp_path: Path,
+) -> None:
+    from wls.agentic_mailbox import TaskEnvelope
+
+    mailbox = AgenticFileMailbox(tmp_path / "mailbox")
+    task = TaskEnvelope.create(
+        message_id="disposition-task", graph_id="graph", node_id="node",
+        lease_id="lease", sender="LivingSystem.AgenticHarness",
+        recipient="agentbridge", payload={"instruction": "inspect"},
+    )
+    source = mailbox.write_task(task)
+    target = mailbox.root / "processed" / "disposition-task.json"
+    target.write_text("preserve existing disposition", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="disposition collision"):
+        mailbox.mark_processed("disposition-task")
+    assert source.is_file()
+    assert target.read_text(encoding="utf-8") == "preserve existing disposition"
