@@ -97,8 +97,8 @@ class ResultEnvelope:
         return asdict(self)
 
 
-def _atomic_write_bytes(target: Path, content: bytes) -> None:
-    """Write through an exclusive random temp file in the destination directory."""
+def _atomic_create_bytes(target: Path, content: bytes) -> None:
+    """Atomically create a complete file without replacing an existing message."""
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{target.name}.",
@@ -111,13 +111,25 @@ def _atomic_write_bytes(target: Path, content: bytes) -> None:
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, target)
+        try:
+            # A same-directory hard link publishes the fully written file
+            # atomically and fails if another writer already owns the name.
+            os.link(temporary, target)
+        except FileExistsError:
+            if target.is_symlink():
+                raise FileExistsError(f"mailbox target is a symlink: {target.name}")
+            try:
+                existing = target.read_bytes()
+            except OSError:
+                raise
+            if existing != content:
+                raise FileExistsError(f"mailbox target collision: {target.name}")
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def _atomic_write_text(target: Path, content: str) -> None:
-    _atomic_write_bytes(target, content.encode("utf-8"))
+    _atomic_create_bytes(target, content.encode("utf-8"))
 
 
 class AgenticFileMailbox:
