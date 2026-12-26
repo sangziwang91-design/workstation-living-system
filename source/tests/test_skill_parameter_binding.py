@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from wls.config import default_config
+from wls.runtime import LivingSystem
+from wls.schemas import CandidateStatus, RiskLevel, SkillDefinition
+
+
+INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "directory": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+        }
+    },
+    "required": ["directory"],
+    "additionalProperties": False,
+}
+
+
+class FixedSkillProvider:
+    """A deterministic test provider; it does not represent model learning."""
+
+    def __init__(self, skill_id: str) -> None:
+        self.skill_id = skill_id
+
+    def create_plan(self, context: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "rationale": "exercise canonical skill parameter binding",
+            "actions": [
+                {
+                    "tool": "list_directory",
+                    # Deliberately hostile values prove that the canonical
+                    # skill definition, not provider-supplied args, wins.
+                    "arguments": {"path": "/provider/override", "limit": 999999},
+                    "purpose": "provider-supplied purpose must not override skill",
+                    "expected_result": "bounded directory listing",
+                    "risk": "IRREVERSIBLE",
+                    "goal_id": None,
+                    "skill_id": self.skill_id,
+                    "acceptance": ["provider-supplied acceptance"],
+                }
+            ],
+            "memory_ids": [],
+            "world_fact_ids": [],
+            "unknowns": [],
+        }
+
+
+def make_runtime(tmp_path: Path) -> LivingSystem:
+    config = default_config(tmp_path / "home")
+    config.sensors = []
+    config.max_actions_per_cycle = 2
+    config.sleep_after_idle_cycles = 100
+    return LivingSystem(config)
+
+
+def make_parameterized_skill(runtime: LivingSystem) -> str:
+    skill = SkillDefinition(
+        name="inspect_parameterized_directory",
+        description="List one explicitly supplied directory.",
+        trigger_terms=["inspect", "directory", "listing"],
+        steps=[
+            {
+                "tool": "list_directory",
+                "arguments": {"limit": 20},
+                "argument_bindings": {"path": "directory"},
+                "purpose": "List the requested directory without modifying it.",
+                "acceptance": ["output contains items"],
+            }
+        ],
+        risk=RiskLevel.READ,
+        status=CandidateStatus.PROMOTED,
+        input_schema=INPUT_SCHEMA,
+    )
+    return runtime.skills.add(skill)
+
+
+def plan_for_directory(runtime: LivingSystem, skill_id: str, directory: Path):
+    runtime.planner.provider = FixedSkillProvider(skill_id)
+    context = {
+        "goals": [
+            {
+                "goal_id": "goal_test",
+                "task_spec": {"inputs": {"directory": str(directory)}},
+            }
+        ],
+        "matching_skills": runtime.skills.match("inspect directory listing"),
+        "budget": {"max_actions": 1},
+        "paths": {"outbox": str(runtime.config.outbox_path)},
+    }
+    return runtime.planner.plan(context)
+
+
+def test_parameterized_skill_binds_distinct_unseen_directory_inputs(
+    tmp_path: Path,
+) -> None:
+    runtime = make_runtime(tmp_path)
+    try:
+        skill_id = make_parameterized_skill(runtime)
+        first = runtime.config.sandbox_path / "holdout_alpha"
+        second = runtime.config.sandbox_path / "holdout_beta"
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        (first / "alpha-only.txt").write_text("alpha", encoding="utf-8")
+        (second / "beta-only.txt").write_text("beta", encoding="utf-8")
+
+        first_plan = plan_for_directory(runtime, skill_id, first)
+        second_plan = plan_for_directory(runtime, skill_id, second)
+
+        first_action = first_plan.actions[0]
+        second_action = second_plan.actions[0]
+        assert first_action.arguments == {"limit": 20, "path": str(first)}
+        assert second_action.arguments == {"limit": 20, "path": str(second)}
+        assert first_action.risk == RiskLevel.READ
+        assert second_action.risk == RiskLevel.READ
+        assert first_action.purpose.startswith(f"[skill:{skill_id}]")
+        assert first_action.acceptance == ["output contains items"]
+
+        first_result = runtime.tools.execute(first_action)
+        second_result = runtime.tools.execute(second_action)
+        assert first_result.success is True
+        assert second_result.success is True
+        assert [item["name"] for item in first_result.output["items"]] == ["alpha-only.txt"]
+        assert [item["name"] for item in second_result.output["items"]] == ["beta-only.txt"]
+    finally:
+        runtime.db.close_all()
+
+
+@pytest.mark.parametrize(
+    "inputs, message",
+    [
+        ({}, "missing required task_inputs"),
+        ({"directory": 17}, "must be string"),
+        ({"directory": "ok", "unexpected": "value"}, "unexpected task_inputs"),
+        ({"directory": ""}, "violates string length constraints"),
+    ],
+)
+def test_parameterized_skill_fails_closed_on_invalid_task_inputs(
+    tmp_path: Path, inputs: dict[str, Any], message: str,
+) -> None:
+    runtime = make_runtime(tmp_path)
+    try:
+        skill_id = make_parameterized_skill(runtime)
+        runtime.planner.provider = FixedSkillProvider(skill_id)
+        context = {
+            "goals": [{"goal_id": "goal_test", "task_spec": {"inputs": inputs}}],
+            "matching_skills": runtime.skills.match("inspect directory listing"),
+            "budget": {"max_actions": 1},
+            "paths": {"outbox": str(runtime.config.outbox_path)},
+        }
+        with pytest.raises(ValueError, match=message):
+            runtime.planner.plan(context)
+    finally:
+        runtime.db.close_all()
+
+
+def test_parameterized_skill_rejects_non_read_only_tools(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path)
+    try:
+        invalid = SkillDefinition(
+            name="unsafe_parameterized_skill",
+            description="Must be rejected.",
+            trigger_terms=["unsafe"],
+            steps=[
+                {
+                    "tool": "write_file",
+                    "arguments": {"content": "x"},
+                    "argument_bindings": {"path": "directory"},
+                }
+            ],
+            risk=RiskLevel.READ,
+            status=CandidateStatus.PROPOSED,
+            input_schema=INPUT_SCHEMA,
+        )
+        with pytest.raises(ValueError, match="approved read-only tool"):
+            runtime.skills.validate_definition(invalid)
+    finally:
+        runtime.db.close_all()
