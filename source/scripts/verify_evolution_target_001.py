@@ -87,6 +87,26 @@ def execute_case(
         authorization_reference="EVOLUTION-TARGET-001/local-verification",
         human_approved=True,
     )
+
+    # Close every SQLite connection and reconstruct LivingSystem from the same
+    # durable home. The second runtime must recover the promoted skill and
+    # growth-cycle state before it can reuse the skill.
+    runtime.db.close_all()
+    runtime = LivingSystem(config)
+    restored = runtime.db.query_one(
+        "SELECT status,skill_id FROM growth_cycles WHERE growth_cycle_id=?",
+        (proposal["growth_cycle_id"],),
+    )
+    if (
+        restored is None
+        or restored["status"] != "PROMOTED"
+        or restored["skill_id"] != proposal["skill_id"]
+        or proposal["skill_id"] not in {
+            item["skill_id"] for item in runtime.skills.active()
+        }
+    ):
+        raise RuntimeError("promoted skill or lineage did not survive runtime restart")
+
     reuse = runtime.growth.reuse_on_runtime_task(proposal["growth_cycle_id"])
     rollback = None
     expected_decision = "RETAIN" if expect_retain else "ROLLBACK_REQUIRED"
@@ -184,8 +204,15 @@ def main() -> int:
         "python": sys.version,
         "platform": platform.platform(),
         "claim_boundary": (
-            "Verifies the software lifecycle locally. It does not establish long-term "
-            "external effectiveness, consciousness, AGI, or production readiness."
+            "Verifies the bounded failure-to-skill lifecycle and post-restart reuse "
+            "through a reconstructed canonical runtime. It does not establish "
+            "unseen-task transfer, long-term external effectiveness, consciousness, "
+            "AGI, or production readiness."
+        ),
+        "runtime_restart_boundary": (
+            "All SQLite connections are closed and a new LivingSystem instance is "
+            "constructed from the same durable home before post-promotion reuse; "
+            "this is a cold runtime reinitialization, not a separate-OS-process test."
         ),
         "cases": [retain_case, rollback_case],
         "passed": True,
