@@ -1063,6 +1063,97 @@ def test_agentic_worker_lease_recovery_quarantines_unknown_side_effect(
     assert panel["status"]["worker_lease_recovery_v1"]["retry_execution"] is False
 
 
+def test_unknown_side_effect_requires_owner_reconciliation_before_retry(
+    tmp_path: Path,
+) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    worker = WorkerProfile(
+        worker_id="pytest-unknown-outcome-worker",
+        worker_type="LOCAL_SHADOW",
+        label="Unknown outcome worker",
+        allowed_domains=["RESEARCH", "MIXED", "CODE"],
+        max_risk=RiskLevel.READ,
+    )
+    runtime.agentic.worker_registry.register_profile(
+        worker,
+        reason="register unknown-outcome fixture worker",
+    )
+    receipt = runtime.agentic.admit_and_compile(
+        "Inspect unknown side-effect reconciliation",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id=worker.worker_id
+    )[0]
+    runtime.agentic.worker_registry.mark_stale_workers(
+        stale_before=(datetime.now(UTC) + timedelta(seconds=1)).isoformat(),
+        reason="mark worker stale for unknown-outcome fixture",
+    )
+    runtime.agentic.worker_registry.record_heartbeat(
+        "readonly-inspector",
+        details={"phase": "unknown-outcome-owner-reconciliation"},
+    )
+    runtime.agentic.recover_stale_worker_leases(
+        graph_id,
+        worker_id=worker.worker_id,
+        reason="stale worker outcome requires owner reconciliation",
+    )
+    repair = runtime.agentic.propose_repair_candidate(
+        graph_id,
+        lease.node_id,
+        reason="prepare repair candidate without authorizing replay",
+    )
+
+    with pytest.raises(ValueError, match="unknown side effect"):
+        runtime.agentic.prepare_node_retry(
+            graph_id,
+            lease.node_id,
+            repair_id=repair["repair_id"],
+            reason="must not retry before reconciliation",
+        )
+    with pytest.raises(ValueError, match="verified by owner"):
+        runtime.agentic.resolve_unknown_side_effect(
+            graph_id,
+            lease.node_id,
+            resolution="RETRY_SAFE",
+            evidence={"no_side_effect_verified": True},
+            reason="incomplete owner evidence",
+        )
+
+    resolution = runtime.agentic.resolve_unknown_side_effect(
+        graph_id,
+        lease.node_id,
+        resolution="RETRY_SAFE",
+        evidence={
+            "no_side_effect_verified": True,
+            "verification_method": "inspect external system state",
+            "evidence_ref": "owner-review:fixture-001",
+            "verified_by": "owner",
+        },
+        reason="owner verified no external side effect occurred",
+    )
+    retry = runtime.agentic.prepare_node_retry(
+        graph_id,
+        lease.node_id,
+        repair_id=repair["repair_id"],
+        reason="retry after owner verified safe",
+    )
+    reacquired = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )
+
+    graph = runtime.agentic.load_graph(graph_id)
+    assert resolution["resolution"] == "RETRY_SAFE"
+    assert resolution["retry_authorized"] is True
+    assert retry["new_status"] == "READY"
+    assert len(reacquired) == 1
+    assert reacquired[0].node_id == lease.node_id
+    assert graph.nodes[lease.node_id].metadata["lease_expiry_outcome"] == "RETRY_SAFE_VERIFIED"
+    assert graph.nodes[lease.node_id].metadata["lease_resolution"]["evidence"]["verified_by"] == "owner"
+
+
 def test_agentic_worker_capability_arbitration_does_not_create_lease(
     tmp_path: Path,
 ) -> None:
