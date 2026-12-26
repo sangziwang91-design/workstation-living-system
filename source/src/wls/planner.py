@@ -14,6 +14,7 @@ from .config import RuntimeConfig
 from .evidence import EvidenceLedger
 from .provider_router import ProviderRouter, RouteRequest
 from .schemas import ActionSpec, Plan, RiskLevel
+from .skills import bind_skill_step_arguments
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -344,6 +345,52 @@ class Planner:
             pass
         return RiskLevel.READ
 
+    @staticmethod
+    def _task_inputs(context: dict[str, Any]) -> dict[str, Any]:
+        candidates = []
+        for goal in context.get("goals", []):
+            if not isinstance(goal, dict):
+                continue
+            task_spec = goal.get("task_spec", {})
+            if not isinstance(task_spec, dict) or "inputs" not in task_spec:
+                continue
+            inputs = task_spec["inputs"]
+            if not isinstance(inputs, dict):
+                raise ValueError("goal task_spec.inputs must be an object")
+            if inputs:
+                candidates.append(inputs)
+        if len(candidates) > 1:
+            raise ValueError("multiple active goals contain task inputs; skill binding is ambiguous")
+        return dict(candidates[0]) if candidates else {}
+
+    @staticmethod
+    def _bind_skill_actions(raw_actions: list[dict[str, Any]], context: dict[str, Any]) -> None:
+        skills = {
+            str(skill.get("skill_id")): skill
+            for skill in context.get("matching_skills", [])
+            if isinstance(skill, dict) and skill.get("skill_id")
+        }
+        offsets: dict[str, int] = {}
+        task_inputs = Planner._task_inputs(context)
+        for action in raw_actions:
+            if not isinstance(action, dict) or not action.get("skill_id"):
+                continue
+            skill_id = str(action["skill_id"])
+            skill = skills.get(skill_id)
+            if skill is None:
+                raise ValueError("planned skill action is not present in the active matched-skill context")
+            index = offsets.get(skill_id, 0)
+            steps = skill.get("steps", [])
+            if index >= len(steps):
+                raise ValueError("planner emitted more actions than the matched skill defines")
+            step = steps[index]
+            offsets[skill_id] = index + 1
+            if action.get("tool") != step.get("tool"):
+                raise ValueError("planned skill tool differs from the canonical skill definition")
+            action["arguments"] = bind_skill_step_arguments(
+                step, skill.get("input_schema", {}), task_inputs
+            )
+
     def plan(self, context: dict[str, Any]) -> Plan:
         raw = self.provider.create_plan(context)
         if not isinstance(raw, dict):
@@ -359,6 +406,7 @@ class Planner:
             raise ValueError("rationale must be a string")
         if not isinstance(raw.get("actions"), list):
             raise ValueError("actions must be a list")
+        self._bind_skill_actions(raw["actions"], context)
         actions: list[ActionSpec] = []
         for index, item in enumerate(raw["actions"]):
             if not isinstance(item, dict):
