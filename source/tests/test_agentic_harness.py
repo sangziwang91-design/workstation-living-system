@@ -1699,6 +1699,7 @@ def test_agentic_harness_epoch_audit_records_safety_invariants(
     runtime.agentic.import_node_result_envelope(
         mailbox_root=mailbox_root,
         message_id="audit-result-1",
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
     )
     repair_receipt = runtime.agentic.admit_and_compile(
         "Inspect repository docs",
@@ -1835,6 +1836,7 @@ def test_single_software_convergence_audit_records_remaining_tail_gaps(
     runtime.agentic.import_node_result_envelope(
         mailbox_root=mailbox_root,
         message_id="convergence-result-1",
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
     )
     runtime.record_agentic_harness_epoch_audit(
         reason="seed convergence audit with harness epoch receipt"
