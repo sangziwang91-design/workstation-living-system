@@ -371,10 +371,14 @@ class Planner:
             if isinstance(skill, dict) and skill.get("skill_id")
         }
         offsets: dict[str, int] = {}
+        skill_actions = [
+            action for action in raw_actions
+            if isinstance(action, dict) and action.get("skill_id")
+        ]
+        if not skill_actions:
+            return
         task_inputs = Planner._task_inputs(context)
-        for action in raw_actions:
-            if not isinstance(action, dict) or not action.get("skill_id"):
-                continue
+        for action in skill_actions:
             skill_id = str(action["skill_id"])
             skill = skills.get(skill_id)
             if skill is None:
@@ -390,6 +394,15 @@ class Planner:
             action["arguments"] = bind_skill_step_arguments(
                 step, skill.get("input_schema", {}), task_inputs
             )
+            if skill.get("input_schema"):
+                sandbox_root = Path(context["paths"]["sandbox"]).expanduser().resolve()
+                target = Path(str(action["arguments"].get("path", ""))).expanduser().resolve()
+                try:
+                    target.relative_to(sandbox_root)
+                except ValueError as exc:
+                    raise PermissionError(
+                        "parameterized list_directory skill paths must remain inside the WLS sandbox"
+                    ) from exc
             action["risk"] = skill.get("risk", "READ")
             action["purpose"] = (
                 f"[skill:{skill_id}] "
