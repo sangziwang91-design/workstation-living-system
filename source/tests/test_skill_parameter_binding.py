@@ -73,11 +73,11 @@ def make_parameterized_skill(runtime: LivingSystem) -> str:
                 "argument_bindings": {"path": "directory"},
                 "purpose": "List the requested directory without modifying it.",
                 "acceptance": ["output contains items"],
+                "input_schema": INPUT_SCHEMA,
             }
         ],
         risk=RiskLevel.READ,
-        status=CandidateStatus.PROMOTED,
-        input_schema=INPUT_SCHEMA,
+        status=CandidateStatus.APPROVED,
     )
     return runtime.skills.add(skill)
 
@@ -173,11 +173,11 @@ def test_parameterized_skill_rejects_non_read_only_tools(tmp_path: Path) -> None
                     "tool": "write_file",
                     "arguments": {"content": "x"},
                     "argument_bindings": {"path": "directory"},
+                    "input_schema": INPUT_SCHEMA,
                 }
             ],
             risk=RiskLevel.READ,
             status=CandidateStatus.PROPOSED,
-            input_schema=INPUT_SCHEMA,
         )
         with pytest.raises(ValueError, match="approved read-only tool"):
             runtime.skills.validate_definition(invalid)
