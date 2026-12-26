@@ -273,6 +273,31 @@ def test_sleep_skill_induction_extracts_directory_parameter_from_distinct_episod
         runtime.db.close_all()
 
 
+def test_parameterized_skill_cannot_escape_the_wls_sandbox(tmp_path: Path) -> None:
+    runtime = make_runtime(tmp_path)
+    try:
+        skill = make_parameterized_skill(runtime)
+        skill_id = str(skill["skill_id"])
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        runtime.planner.provider = FixedSkillProvider(skill_id)
+        context = {
+            "goals": [
+                {"goal_id": "goal_test", "task_spec": {"inputs": {"directory": str(outside)}}}
+            ],
+            "matching_skills": [skill],
+            "budget": {"max_actions": 1},
+            "paths": {
+                "outbox": str(runtime.config.outbox_path),
+                "sandbox": str(runtime.config.sandbox_path),
+            },
+        }
+        with pytest.raises(PermissionError, match="inside the WLS sandbox"):
+            runtime.planner.plan(context)
+    finally:
+        runtime.db.close_all()
+
+
 def test_parameterized_skill_rejects_non_read_only_tools(tmp_path: Path) -> None:
     runtime = make_runtime(tmp_path)
     try:
