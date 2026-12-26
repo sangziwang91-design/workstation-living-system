@@ -16,6 +16,21 @@ class SkillLibrary:
     def __init__(self, db: Database, ledger: EvidenceLedger):
         self.db = db
         self.ledger = ledger
+        with self.db.transaction() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS skill_action_outcomes (
+                    action_id TEXT PRIMARY KEY,
+                    plan_id TEXT NOT NULL,
+                    skill_id TEXT NOT NULL,
+                    success INTEGER NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(action_id) REFERENCES actions(action_id),
+                    FOREIGN KEY(plan_id) REFERENCES plans(plan_id),
+                    FOREIGN KEY(skill_id) REFERENCES skills(skill_id)
+                )
+                """
+            )
 
     def add(self, skill: SkillDefinition) -> str:
         self.validate_definition(skill)
@@ -186,6 +201,67 @@ class SkillLibrary:
             raise ValueError("skill experiment did not pass without regressions")
         if int(result.get("passed_cases", 0)) < int(result.get("candidate_cases", 1)):
             raise ValueError("not all skill cases passed")
+
+    def record_action_outcome(
+        self, action_id: str, plan_id: str, skill_id: str, success: bool
+    ) -> bool:
+        if not isinstance(action_id, str) or not action_id.strip():
+            raise ValueError("action_id is required for an idempotent skill outcome")
+        if not isinstance(plan_id, str) or not plan_id.strip():
+            raise ValueError("plan_id is required for an idempotent skill outcome")
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise ValueError("skill_id is required for an idempotent skill outcome")
+        if type(success) is not bool:
+            raise ValueError("skill outcome must be an explicit boolean")
+        with self.db.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM skills WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(skill_id)
+            inserted = connection.execute(
+                """
+                INSERT OR IGNORE INTO skill_action_outcomes(
+                    action_id,plan_id,skill_id,success,recorded_at
+                ) VALUES (?,?,?,?,?)
+                """,
+                (action_id, plan_id, skill_id, int(success), utc_now()),
+            ).rowcount
+            if inserted != 1:
+                return False
+            definition = json.loads(row["definition_json"])
+            old_count = int(row["use_count"])
+            old_rate = float(row["success_rate"])
+            new_count = old_count + 1
+            new_rate = (old_rate * old_count + int(success)) / new_count
+            definition["use_count"] = new_count
+            definition["success_rate"] = new_rate
+            connection.execute(
+                """
+                UPDATE skills
+                SET definition_json=?,success_rate=?,use_count=?,updated_at=?
+                WHERE skill_id=?
+                """,
+                (
+                    json.dumps(definition, ensure_ascii=False, sort_keys=True),
+                    new_rate,
+                    new_count,
+                    utc_now(),
+                    skill_id,
+                ),
+            )
+            self.ledger.append(
+                "skill_outcome",
+                {
+                    "action_id": action_id,
+                    "plan_id": plan_id,
+                    "skill_id": skill_id,
+                    "success": success,
+                    "success_rate": new_rate,
+                },
+                connection,
+            )
+        return True
 
     def record_use(self, skill_id: str, success: bool) -> None:
         row = self.db.query_one("SELECT * FROM skills WHERE skill_id=?", (skill_id,))

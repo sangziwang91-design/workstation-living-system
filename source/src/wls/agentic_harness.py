@@ -141,7 +141,10 @@ class AgenticHarness:
         )
         if row is None:
             raise KeyError(f"unknown task graph: {graph_id}")
-        return TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        graph = TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        if graph.graph_id != graph_id:
+            raise ValueError("persisted task graph identity does not match its database key")
+        return graph
 
     def acquire_ready_leases(
         self,
@@ -156,7 +159,7 @@ class AgenticHarness:
             raise ValueError("limit must be >= 1")
         if ttl_seconds < 1:
             raise ValueError("ttl_seconds must be >= 1")
-        authorized = owner_authorized_node_ids or set()
+        # Compatibility-only argument: caller-supplied IDs are not approval evidence.
         now = utc_now()
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=ttl_seconds)
@@ -180,8 +183,8 @@ class AgenticHarness:
                     break
                 if node.conflict_domain in active_domains:
                     continue
-                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and (
-                    node.node_id not in authorized
+                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and not (
+                    self._has_approved_action_binding(connection, graph_id, node)
                 ):
                     graph.transition(node.node_id, TaskNodeStatus.WAITING_APPROVAL)
                     self.ledger.append(
@@ -226,7 +229,7 @@ class AgenticHarness:
             raise ValueError("limit must be >= 1")
         if ttl_seconds < 1:
             raise ValueError("ttl_seconds must be >= 1")
-        authorized = owner_authorized_node_ids or set()
+        # Compatibility-only argument: caller-supplied IDs are not approval evidence.
         now = utc_now()
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=ttl_seconds)
@@ -250,8 +253,8 @@ class AgenticHarness:
                     break
                 if node.conflict_domain in active_domains:
                     continue
-                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and (
-                    node.node_id not in authorized
+                if node.risk in {RiskLevel.HIGH, RiskLevel.IRREVERSIBLE} and not (
+                    self._has_approved_action_binding(connection, graph_id, node)
                 ):
                     graph.transition(node.node_id, TaskNodeStatus.WAITING_APPROVAL)
                     self.ledger.append(
@@ -316,6 +319,18 @@ class AgenticHarness:
         return leases
 
     def complete_node(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        lease_id: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        raise PermissionError(
+            "raw node completion is disabled; use complete_node_with_acceptance"
+        )
+
+    def _complete_node_after_acceptance(
         self,
         graph_id: str,
         node_id: str,
@@ -395,7 +410,7 @@ class AgenticHarness:
             self.ledger.append("agentic_task_node_acceptance_evaluated", payload)
             return payload
 
-        completion = self.complete_node(
+        completion = self._complete_node_after_acceptance(
             graph_id,
             node_id,
             lease_id=lease_id,
@@ -412,6 +427,42 @@ class AgenticHarness:
         }
         self.ledger.append("agentic_task_node_acceptance_evaluated", payload)
         return payload
+
+    def release_shadow_lease(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        lease_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            lease = self._active_lease(graph_id, node_id, lease_id, connection)
+            node = graph.transition(node_id, TaskNodeStatus.READY)
+            node.lease_id = None
+            node.worker_id = None
+            node.attempts = max(0, node.attempts - 1)
+            connection.execute(
+                """
+                UPDATE agentic_node_leases
+                SET status='RELEASED',released_at=?
+                WHERE lease_id=? AND status='ACTIVE'
+                """,
+                (utc_now(), lease_id),
+            )
+            self._persist_graph(graph, connection)
+            payload = {
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "lease_id": lease_id,
+                "worker_id": lease["worker_id"],
+                "new_status": node.status.value,
+                "reason": reason,
+                "claim_ceiling": "shadow lease released; task node remains uncompleted and ready for a real worker",
+            }
+            self.ledger.append("agentic_node_shadow_lease_released", payload, connection)
+            return payload
 
     def fail_node(
         self,
@@ -982,6 +1033,10 @@ class AgenticHarness:
             node = graph.nodes[node_id]
             if node.status is not TaskNodeStatus.FAILED:
                 raise ValueError("retry preparation requires a FAILED node")
+            if node.metadata.get("lease_expiry_outcome") == "UNKNOWN_SIDE_EFFECT":
+                raise ValueError(
+                    "unknown side effect must be explicitly reconciled before retry"
+                )
             if node.attempts >= node.max_attempts:
                 raise ValueError("retry preparation blocked by attempt budget")
             previous = {
@@ -1208,6 +1263,7 @@ class AgenticHarness:
                 (graph_id, worker_id),
             ).fetchall()
             recovered_nodes: list[dict[str, Any]] = []
+            quarantined_node_count = 0
             recovered_at = utc_now()
             for row in rows:
                 node_id = str(row["node_id"])
@@ -1219,22 +1275,32 @@ class AgenticHarness:
                     """,
                     (recovered_at, row["lease_id"]),
                 )
+                quarantined = False
                 if node_id in graph.nodes:
                     node = graph.nodes[node_id]
                     if (
                         node.status is TaskNodeStatus.LEASED
                         and node.lease_id == row["lease_id"]
                     ):
-                        graph.transition(node_id, TaskNodeStatus.READY)
-                        graph.nodes[node_id].lease_id = None
-                        graph.nodes[node_id].worker_id = None
-                        graph.nodes[node_id].error = None
+                        # A stale worker may have completed an external side
+                        # effect before its heartbeat disappeared. Never hand
+                        # the same node to another worker without reconciliation.
+                        node.metadata["lease_expiry_outcome"] = "UNKNOWN_SIDE_EFFECT"
+                        node.metadata["expired_lease_id"] = str(row["lease_id"])
+                        graph.fail(
+                            node_id,
+                            "stale worker lease; outcome is unknown and requires reconciliation",
+                        )
+                        node.worker_id = None
+                        quarantined = True
+                        quarantined_node_count += 1
                 recovered_nodes.append(
                     {
                         "node_id": node_id,
                         "expired_lease_id": row["lease_id"],
                         "worker_id": row["worker_id"],
                         "previous_expires_at": row["expires_at"],
+                        "quarantined": quarantined,
                     }
                 )
             self._persist_graph(graph, connection)
@@ -1245,20 +1311,124 @@ class AgenticHarness:
                 "reason": reason,
                 "recovered_at": recovered_at,
                 "recovered_lease_count": len(rows),
+                "quarantined_node_count": quarantined_node_count,
                 "recovered_nodes": recovered_nodes,
                 "graph_digest": graph.snapshot()["graph_digest"],
                 "direct_execution": False,
                 "retry_executed": False,
+                "reacquisition_allowed": False,
                 "claim_ceiling": (
-                    "stale worker lease recovery receipt only; leased nodes may "
-                    "return to READY, but no retry, worker result, repair success, "
-                    "or task completion is inferred"
+                    "stale worker lease quarantined as UNKNOWN_SIDE_EFFECT; no "
+                    "automatic requeue, retry, worker result, repair success, or "
+                    "task completion is inferred"
                 ),
             }
             self.ledger.append(
                 "agentic_stale_worker_leases_recovered",
                 payload,
                 connection,
+            )
+            return payload
+
+    def resolve_unknown_side_effect(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        resolution: str,
+        evidence: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any]:
+        """Require an explicit owner reconciliation before a stale node can resume."""
+        allowed = {"SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"}
+        if resolution not in allowed:
+            raise ValueError("invalid unknown-side-effect resolution")
+        if not reason.strip() or not isinstance(evidence, dict):
+            raise ValueError("resolution reason and evidence object are required")
+        verified_by = evidence.get("verified_by")
+        if not isinstance(verified_by, str) or verified_by.strip().lower() != "owner":
+            raise ValueError("unknown-side-effect resolution must be verified by owner")
+        if resolution == "RETRY_SAFE":
+            required = ("verification_method", "evidence_ref")
+            if evidence.get("no_side_effect_verified") is not True or any(
+                not isinstance(evidence.get(key), str) or not evidence[key].strip()
+                for key in required
+            ):
+                raise ValueError(
+                    "RETRY_SAFE requires no_side_effect_verified=true, "
+                    "verification_method, evidence_ref, and verified_by=owner"
+                )
+        elif not any(
+            isinstance(evidence.get(key), str) and evidence[key].strip()
+            for key in ("owner_note", "evidence_ref", "resolution_reason")
+        ):
+            raise ValueError(
+                "resolution evidence requires owner_note, evidence_ref, or resolution_reason"
+            )
+
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            node = graph.nodes.get(node_id)
+            if node is None:
+                raise KeyError(f"unknown task node: {node_id}")
+            if (
+                node.status not in {TaskNodeStatus.FAILED, TaskNodeStatus.BLOCKED}
+                or node.metadata.get("lease_expiry_outcome") != "UNKNOWN_SIDE_EFFECT"
+            ):
+                raise ValueError("node is not awaiting unknown-side-effect resolution")
+            previous = {
+                "status": node.status.value,
+                "attempts": node.attempts,
+                "expired_lease_id": node.metadata.get("expired_lease_id"),
+            }
+            if resolution == "RETRY_SAFE":
+                if node.status is not TaskNodeStatus.FAILED:
+                    raise ValueError("retry-safe resolution cannot reopen a BLOCKED node")
+                if node.attempts >= node.max_attempts:
+                    raise ValueError("retry-safe resolution blocked by attempt budget")
+                graph.transition(node_id, TaskNodeStatus.READY)
+                node.error = None
+                node.metadata["lease_expiry_outcome"] = "RETRY_SAFE_VERIFIED"
+            elif resolution == "SUCCEEDED":
+                node.status = TaskNodeStatus.SUCCEEDED
+                node.result_digest = digest_json(
+                    {"owner_resolution": resolution, "evidence": evidence}
+                )
+                node.error = None
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_SUCCEEDED"
+            elif resolution == "FAILED":
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_FAILED"
+            else:
+                node.status = TaskNodeStatus.CANCELLED
+                node.error = reason
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_CANCELLED"
+            node.metadata["lease_resolution"] = {
+                "resolution": resolution,
+                "reason": reason,
+                "evidence": evidence,
+                "resolved_at": utc_now(),
+            }
+            node.lease_id = None
+            node.worker_id = None
+            self._persist_graph(graph, connection)
+            payload = {
+                "resolution_id": new_id("lease_resolution"),
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "resolution": resolution,
+                "reason": reason,
+                "evidence": evidence,
+                "previous": previous,
+                "new_status": node.status.value,
+                "retry_authorized": resolution == "RETRY_SAFE",
+                "direct_execution": False,
+                "claim_ceiling": (
+                    "owner reconciliation receipt only; referenced external evidence "
+                    "is recorded but not independently verified by WLS"
+                ),
+            }
+            self.ledger.append(
+                "agentic_unknown_side_effect_resolved", payload, connection
             )
             return payload
 
@@ -1498,6 +1668,12 @@ class AgenticHarness:
         acceptance_checks: list[dict[str, Any]] | None = None,
         artifact_root: Path | str | None = None,
     ) -> dict[str, Any]:
+        """Import a result; SUCCEEDED requires explicit machine acceptance checks.
+
+        Failed worker outcomes can be recorded without acceptance checks. A
+        success label alone never completes a node; missing checks leave the
+        result available for a corrected, evidence-backed import attempt.
+        """
         mailbox = AgenticFileMailbox(mailbox_root)
         envelope = mailbox.read_result(message_id)
         previous = self._previous_result_envelope_receipt(envelope.message_id)
@@ -1555,28 +1731,21 @@ class AgenticHarness:
             self.ledger.append("agentic_result_envelope_quarantined", receipt)
             return receipt
         if envelope.status.upper() == "SUCCEEDED":
-            if acceptance_checks:
-                completion = self.complete_node_with_acceptance(
-                    envelope.graph_id,
-                    envelope.node_id,
-                    lease_id=envelope.lease_id,
-                    result={
-                        "status": envelope.status.upper(),
-                        "payload": envelope.payload,
-                    },
-                    acceptance_checks=acceptance_checks,
-                    artifact_root=artifact_root,
+            if not acceptance_checks:
+                raise ValueError(
+                    "successful result envelope import requires explicit acceptance checks"
                 )
-            else:
-                completion = self.complete_node(
-                    envelope.graph_id,
-                    envelope.node_id,
-                    lease_id=envelope.lease_id,
-                    result={
-                        "status": envelope.status.upper(),
-                        "payload": envelope.payload,
-                    },
-                )
+            completion = self.complete_node_with_acceptance(
+                envelope.graph_id,
+                envelope.node_id,
+                lease_id=envelope.lease_id,
+                result={
+                    "status": envelope.status.upper(),
+                    "payload": envelope.payload,
+                },
+                acceptance_checks=acceptance_checks,
+                artifact_root=artifact_root,
+            )
         else:
             completion = self.fail_node(
                 envelope.graph_id,
@@ -2020,6 +2189,8 @@ class AgenticHarness:
             worker_id, node, graph=graph, connection=connection
         )
         graph.transition(node.node_id, TaskNodeStatus.LEASED)
+        if graph.nodes[node.node_id].status is not TaskNodeStatus.LEASED:
+            raise ValueError("node lease denied because its attempt budget is exhausted")
         graph.nodes[node.node_id].lease_id = lease_id
         graph.nodes[node.node_id].worker_id = worker_id
         lease = NodeLease(
@@ -2068,20 +2239,34 @@ class AgenticHarness:
         artifact_root: Path | str | None,
     ) -> dict[str, Any]:
         root = Path(artifact_root).expanduser().resolve() if artifact_root else None
+        if not isinstance(checks, list) or not checks:
+            return {
+                "passed": False,
+                "checks": [],
+                "check_count": 0,
+                "critical_failures": ["missing_acceptance_checks"],
+                "claim_ceiling": "no acceptance evidence; completion denied",
+            }
         outcomes = [
             self._run_acceptance_check(result, check, artifact_root=root)
             for check in checks
         ]
-        passed = all(item["passed"] or not item["critical"] for item in outcomes)
+        has_critical = any(item["critical"] for item in outcomes)
+        passed = has_critical and all(
+            item["passed"] or not item["critical"] for item in outcomes
+        )
+        critical_failures = [
+            item["check_id"]
+            for item in outcomes
+            if not item["passed"] and item["critical"]
+        ]
+        if not has_critical:
+            critical_failures.append("no_critical_acceptance_check")
         return {
             "passed": passed,
             "checks": outcomes,
             "check_count": len(outcomes),
-            "critical_failures": [
-                item["check_id"]
-                for item in outcomes
-                if not item["passed"] and item["critical"]
-            ],
+            "critical_failures": critical_failures,
             "claim_ceiling": "local deterministic acceptance checks only",
         }
 
@@ -2092,6 +2277,14 @@ class AgenticHarness:
         *,
         artifact_root: Path | None,
     ) -> dict[str, Any]:
+        if not isinstance(check, dict):
+            return {
+                "check_id": "malformed_check",
+                "type": "invalid",
+                "passed": False,
+                "detail": "acceptance check must be an object",
+                "critical": True,
+            }
         check_id = str(check.get("check_id") or check.get("type") or "check")
         check_type = str(check.get("type") or "json_required_keys")
         critical = bool(check.get("critical", True))
@@ -2122,8 +2315,8 @@ class AgenticHarness:
     ) -> tuple[bool, str]:
         if check_type == "result_status":
             expected = str(config.get("expected", "SUCCEEDED")).upper()
-            actual = str(result.get("status", "SUCCEEDED")).upper()
-            return actual == expected, f"actual={actual} expected={expected}"
+            actual = str(result.get("status", "")).upper()
+            return bool(actual) and actual == expected, f"actual={actual or 'MISSING'} expected={expected}"
         if check_type == "evidence_min":
             minimum = int(config.get("minimum", 1))
             count = len(result.get("evidence", []))
@@ -2334,10 +2527,30 @@ class AgenticHarness:
         ).fetchone()
         if row is None:
             raise KeyError(f"unknown task graph: {graph_id}")
-        return TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        graph = TaskGraph.from_snapshot(json.loads(str(row["graph_json"])))
+        if graph.graph_id != graph_id:
+            raise ValueError("persisted task graph identity does not match its database key")
+        return graph
 
     def _persist_graph(self, graph: TaskGraph, connection: Any) -> None:
-        status = "TERMINAL" if graph.terminal() else "READY"
+        node_statuses = {node.status for node in graph.nodes.values()}
+        if graph.terminal():
+            if TaskNodeStatus.BLOCKED in node_statuses:
+                status = "FAILED"
+            elif node_statuses and node_statuses == {TaskNodeStatus.CANCELLED}:
+                status = "CANCELLED"
+            elif node_statuses and node_statuses == {TaskNodeStatus.SUCCEEDED}:
+                status = "SUCCEEDED"
+            else:
+                status = "TERMINAL"
+        elif TaskNodeStatus.WAITING_APPROVAL in node_statuses:
+            status = "WAITING_APPROVAL"
+        elif TaskNodeStatus.LEASED in node_statuses:
+            status = "RUNNING"
+        elif TaskNodeStatus.FAILED in node_statuses:
+            status = "RETRYABLE_FAILURE"
+        else:
+            status = "READY"
         connection.execute(
             """
             UPDATE agentic_task_graphs
@@ -2367,8 +2580,155 @@ class AgenticHarness:
             raise PermissionError("active node lease is required")
         return row
 
-    @staticmethod
-    def _expire_leases(connection: Any, now: str) -> None:
+    def _has_approved_action_binding(
+        self, connection: Any, graph_id: str, node: TaskNode
+    ) -> bool:
+        rows = connection.execute(
+            """
+            SELECT a.arguments_json
+            FROM agentic_node_action_bindings b
+            JOIN actions a ON a.action_id=b.action_id
+            JOIN approvals p ON p.approval_id=a.approval_id
+            WHERE b.graph_id=? AND b.node_id=? AND b.status='AUTHORIZED'
+              AND a.status='SUCCEEDED' AND p.decision='APPROVE'
+              AND p.consumed_at IS NOT NULL
+            ORDER BY b.created_at DESC
+            """,
+            (graph_id, node.node_id),
+        ).fetchall()
+        for row in rows:
+            try:
+                arguments = json.loads(str(row["arguments_json"]))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if (
+                arguments.get("graph_id") == graph_id
+                and arguments.get("node_id") == node.node_id
+                and arguments.get("node_attempt") == node.attempts
+                and arguments.get("node_acceptance") == list(node.acceptance)
+            ):
+                return True
+        return False
+
+    def authorize_node_after_approval(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        action_id: str,
+        approval_id: str,
+    ) -> dict[str, Any]:
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            node = graph.nodes.get(node_id)
+            if node is None:
+                raise KeyError(f"unknown task node: {node_id}")
+            if node.status is not TaskNodeStatus.WAITING_APPROVAL:
+                raise ValueError("node is not waiting for owner approval")
+            row = connection.execute(
+                """
+                SELECT b.lease_id,b.status AS binding_status,
+                       l.status AS gate_lease_status,
+                       a.status AS action_status,a.approval_id,a.risk,a.arguments_json,
+                       p.decision,p.consumed_at
+                FROM agentic_node_action_bindings b
+                JOIN agentic_node_leases l ON l.lease_id=b.lease_id
+                JOIN actions a ON a.action_id=b.action_id
+                JOIN approvals p ON p.approval_id=a.approval_id
+                WHERE b.graph_id=? AND b.node_id=? AND b.action_id=?
+                """,
+                (graph_id, node_id, action_id),
+            ).fetchone()
+            if (
+                row is None
+                or row["binding_status"] != "WAITING_APPROVAL"
+                or row["gate_lease_status"] != "APPROVAL_ONLY"
+                or row["action_status"] != "SUCCEEDED"
+                or row["approval_id"] != approval_id
+                or row["decision"] != "APPROVE"
+                or row["consumed_at"] is None
+                or row["risk"] != node.risk.value
+            ):
+                raise PermissionError("a consumed exact-action approval is required")
+            arguments = json.loads(str(row["arguments_json"]))
+            if (
+                arguments.get("graph_id") != graph_id
+                or arguments.get("node_id") != node_id
+                or arguments.get("node_attempt") != node.attempts
+                or arguments.get("node_acceptance") != list(node.acceptance)
+            ):
+                raise PermissionError("approval does not match the current node contract")
+            graph.transition(node_id, TaskNodeStatus.READY)
+            connection.execute(
+                "UPDATE agentic_node_action_bindings SET status='AUTHORIZED' WHERE action_id=?",
+                (action_id,),
+            )
+            connection.execute(
+                """
+                UPDATE agentic_node_leases
+                SET status='RELEASED',released_at=?
+                WHERE lease_id=? AND status='APPROVAL_ONLY'
+                """,
+                (utc_now(), row["lease_id"]),
+            )
+            self._persist_graph(graph, connection)
+            payload = {
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "action_id": action_id,
+                "approval_id": approval_id,
+                "new_status": node.status.value,
+                "attempt": node.attempts,
+                "claim_ceiling": "exact consumed approval released the node to READY; no worker lease or execution is implied",
+            }
+            self.ledger.append("agentic_node_owner_approval_released", payload, connection)
+            return payload
+
+    def _expire_leases(self, connection: Any, now: str) -> None:
+        expired = connection.execute(
+            """
+            SELECT lease_id,graph_id,node_id,worker_id,expires_at
+            FROM agentic_node_leases
+            WHERE status='ACTIVE' AND expires_at <= ?
+            ORDER BY expires_at,lease_id
+            """,
+            (now,),
+        ).fetchall()
+        for lease in expired:
+            graph = self._load_graph_for_update(str(lease["graph_id"]), connection)
+            node = graph.nodes.get(str(lease["node_id"]))
+            reconciled = bool(
+                node is not None
+                and node.status is TaskNodeStatus.LEASED
+                and node.lease_id == str(lease["lease_id"])
+            )
+            if reconciled and node is not None:
+                # Expiry is not proof that a worker did nothing. Quarantine the
+                # node as a failed attempt with unknown external outcome; retry
+                # still requires an independently recorded repair candidate.
+                node.metadata["lease_expiry_outcome"] = "UNKNOWN_SIDE_EFFECT"
+                node.metadata["expired_lease_id"] = str(lease["lease_id"])
+                graph.fail(
+                    node.node_id,
+                    "lease expired; worker outcome is unknown and requires reconciliation",
+                )
+                node.worker_id = None
+                self._persist_graph(graph, connection)
+            self.ledger.append(
+                "agentic_task_node_lease_expired",
+                {
+                    "graph_id": str(lease["graph_id"]),
+                    "node_id": str(lease["node_id"]),
+                    "lease_id": str(lease["lease_id"]),
+                    "worker_id": str(lease["worker_id"]),
+                    "expires_at": str(lease["expires_at"]),
+                    "graph_reconciled": reconciled,
+                    "claim_ceiling": (
+                        "expired lease quarantined; no assertion that worker did or did not execute"
+                    ),
+                },
+                connection,
+            )
         connection.execute(
             """
             UPDATE agentic_node_leases

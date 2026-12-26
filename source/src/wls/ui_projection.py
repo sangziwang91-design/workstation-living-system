@@ -428,7 +428,7 @@ class UIProjection:
         approval_id = self.runtime.approvals.issue(
             action_id,
             approved,
-            max(1, min(1440, int(minutes))),
+            max(1, min(60, int(minutes))),
             reason or "owner decision from loopback WLS UI",
         )
         return {"action_id": action_id, "approval_id": approval_id, "approved": approved}

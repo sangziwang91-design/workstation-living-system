@@ -17,9 +17,11 @@ from .schemas import (
 from .task_admission import TaskIntent
 
 
+# FAILED is retryable while attempts remain. Only BLOCKED, CANCELLED and
+# SUCCEEDED are terminal; keeping FAILED non-terminal is essential because
+# prepare_node_retry may return a failed node to READY.
 _TERMINAL = {
     TaskNodeStatus.SUCCEEDED,
-    TaskNodeStatus.FAILED,
     TaskNodeStatus.BLOCKED,
     TaskNodeStatus.CANCELLED,
 }
@@ -80,10 +82,27 @@ class TaskNode:
     def __post_init__(self) -> None:
         if not self.node_id.strip() or not self.title.strip() or not self.role.strip():
             raise ValueError("node_id, title, and role are required")
-        if not self.acceptance:
-            raise ValueError("task node requires acceptance criteria")
+        if not isinstance(self.acceptance, list) or not self.acceptance or any(
+            not isinstance(item, str) or not item.strip() for item in self.acceptance
+        ):
+            raise ValueError("task node requires non-empty string acceptance criteria")
+        if not isinstance(self.risk, RiskLevel):
+            try:
+                self.risk = RiskLevel(str(self.risk))
+            except ValueError as exc:
+                raise ValueError("task node risk must be explicit and valid") from exc
         if self.max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
+        if self.attempts < 0 or self.attempts > self.max_attempts:
+            raise ValueError("task node attempts must be within the configured budget")
+        if not isinstance(self.dependencies, (set, list, tuple)) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in self.dependencies
+        ):
+            raise ValueError("task node dependencies must be string identifiers")
+        self.dependencies = set(self.dependencies)
+        if not isinstance(self.metadata, dict):
+            raise ValueError("task node metadata must be an object")
         if self.node_id in self.dependencies:
             raise ValueError("a task node cannot depend on itself")
 
@@ -101,8 +120,16 @@ class TaskNode:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> TaskNode:
         data = dict(payload)
-        data["dependencies"] = set(data.get("dependencies", []))
-        data["risk"] = RiskLevel(str(data.get("risk", RiskLevel.READ.value)))
+        if "risk" not in data:
+            raise ValueError("task node snapshot is missing explicit risk")
+        dependencies = data.get("dependencies", [])
+        if not isinstance(dependencies, (list, set, tuple)) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in dependencies
+        ):
+            raise ValueError("task node snapshot dependencies must be string identifiers")
+        data["dependencies"] = set(dependencies)
+        data["risk"] = RiskLevel(str(data["risk"]))
         data["status"] = TaskNodeStatus(
             str(data.get("status", TaskNodeStatus.PENDING.value))
         )
@@ -224,7 +251,7 @@ class TaskGraph:
         return node
 
     def snapshot(self) -> dict[str, Any]:
-        return {
+        payload = {
             "graph_id": self.graph_id,
             "intent_id": self.intent_id,
             "max_revisions": self.max_revisions,
@@ -235,19 +262,44 @@ class TaskGraph:
                 node_id: node.to_dict()
                 for node_id, node in sorted(self.nodes.items())
             },
-            "graph_digest": digest_json(
-                {
-                    "intent_id": self.intent_id,
-                    "nodes": {
-                        node_id: node.to_dict()
-                        for node_id, node in sorted(self.nodes.items())
-                    },
-                }
-            ),
+        }
+        return {
+            **payload,
+            "digest_version": 2,
+            "graph_digest": digest_json(payload),
         }
 
     @classmethod
     def from_snapshot(cls, snapshot: dict[str, Any]) -> TaskGraph:
+        nodes_payload = snapshot.get("nodes")
+        if not isinstance(nodes_payload, dict) or not nodes_payload:
+            raise ValueError("task graph snapshot requires a non-empty nodes object")
+        digest_version = int(snapshot.get("digest_version", 1))
+        if digest_version == 2:
+            digest_payload = {
+                key: snapshot[key]
+                for key in (
+                    "graph_id",
+                    "intent_id",
+                    "max_revisions",
+                    "revision_count",
+                    "created_at",
+                    "updated_at",
+                    "nodes",
+                )
+            }
+        elif digest_version == 1:
+            # Read-only compatibility for pre-v2 persisted graphs. New writes
+            # always bind graph identity and all graph metadata.
+            digest_payload = {
+                "intent_id": snapshot.get("intent_id"),
+                "nodes": nodes_payload,
+            }
+        else:
+            raise ValueError("unsupported task graph digest version")
+        expected_digest = digest_json(digest_payload)
+        if snapshot.get("graph_digest") != expected_digest:
+            raise ValueError("task graph snapshot digest mismatch or missing")
         graph = cls(
             graph_id=str(snapshot["graph_id"]),
             intent_id=str(snapshot["intent_id"]),
@@ -275,16 +327,29 @@ class TaskGraph:
 
     def _refresh_ready(self) -> None:
         for node in self.nodes.values():
-            if node.status not in {TaskNodeStatus.PENDING, TaskNodeStatus.READY}:
+            dependency_blocked = (
+                node.status is TaskNodeStatus.BLOCKED
+                and node.error == "dependency did not succeed"
+            )
+            if node.status not in {TaskNodeStatus.PENDING, TaskNodeStatus.READY} and not dependency_blocked:
                 continue
             dependencies = [self.nodes[dep].status for dep in node.dependencies]
-            if any(status in _TERMINAL - {TaskNodeStatus.SUCCEEDED} for status in dependencies):
+            if any(
+                status in {
+                    TaskNodeStatus.FAILED,
+                    TaskNodeStatus.BLOCKED,
+                    TaskNodeStatus.CANCELLED,
+                }
+                for status in dependencies
+            ):
                 node.status = TaskNodeStatus.BLOCKED
                 node.error = "dependency did not succeed"
             elif all(status is TaskNodeStatus.SUCCEEDED for status in dependencies):
                 node.status = TaskNodeStatus.READY
+                node.error = None
             else:
                 node.status = TaskNodeStatus.PENDING
+                node.error = None
 
     def _block_dependents(self, node_id: str, reason: str) -> None:
         queue = deque([node_id])

@@ -95,12 +95,20 @@ def build_parser() -> argparse.ArgumentParser:
     rsi_risk.add_argument("--request", default="", help="Task to classify using the measured champion (preview only)")
     rsi_risk.add_argument("--model-id", default="")
     rsi_risk.add_argument("--base-url", default="")
+    rsi_risk.add_argument(
+        "--endpoint-path", default="/v1/chat/completions",
+        help="Provider chat-completions path, e.g. /v1beta/openai/chat/completions",
+    )
     rsi_risk.add_argument("--generations", type=int, default=2)
     rsi_risk.add_argument("--branches", type=int, default=1)
     rsi_risk.add_argument("--max-output-tokens", type=int, default=1024)
     rsi_risk.add_argument(
         "--confirm-model-usage", action="store_true",
         help="Owner explicitly authorizes a capped external model inference trial",
+    )
+    rsi_risk.add_argument(
+        "--confirm-free-external", action="store_true",
+        help="Owner declares the remote endpoint is free-tier and external disclosure is permitted",
     )
     sub.add_parser("sleep", help="Run offline memory and skill consolidation")
     sub.add_parser("verify", help="Verify database and evidence chain")
@@ -437,11 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
     approve = sub.add_parser("approve", help="Approve one exact pending action")
     approve.add_argument("action_id")
     approve.add_argument("--minutes", type=int, default=30)
-    approve.add_argument("--reason", default="")
+    approve.add_argument("--reason", default="owner approval via CLI")
 
     reject = sub.add_parser("reject", help="Reject one exact pending action")
     reject.add_argument("action_id")
-    reject.add_argument("--reason", default="")
+    reject.add_argument("--reason", default="owner rejection via CLI")
 
     outcome_feedback = sub.add_parser(
         "outcome-feedback",
@@ -465,7 +473,7 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument(
         "resolution", choices=["SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"]
     )
-    resolve.add_argument("--evidence", default="{}")
+    resolve.add_argument("--evidence", required=True, help="JSON reconciliation evidence")
 
     pause = sub.add_parser("pause")
     pause.add_argument("reason")
@@ -665,7 +673,12 @@ def run_rsi_risk(args: argparse.Namespace) -> int:
         model = OpenAICompatibleProposalPort(
             model_id=args.model_id,
             base_url=args.base_url,
+            endpoint_path=args.endpoint_path,
             max_output_tokens=args.max_output_tokens,
+            privacy="external_allowed" if args.confirm_free_external else "local_only",
+            cost_class="free" if args.confirm_free_external else "unknown",
+            max_cost_class="free" if args.confirm_free_external else "unknown",
+            paid=False if args.confirm_free_external else None,
         )
         session: RsiModelExperiment = runtime.bind_rsi_model_experiment(
             model_port=model,

@@ -30,9 +30,22 @@ class PolicyEngine:
 
     def __init__(self, config: RuntimeConfig):
         self.config = config
+        self._registered_tool_risks: dict[str, RiskLevel] = {}
+
+    def register_tool_side_effect(self, tool_name: str, side_effect_class: str) -> None:
+        risk_by_effect = {
+            "none": RiskLevel.READ,
+            "reversible": RiskLevel.REVERSIBLE_WRITE,
+            "external": RiskLevel.HIGH,
+            "irreversible": RiskLevel.IRREVERSIBLE,
+        }
+        if not tool_name.strip() or side_effect_class not in risk_by_effect:
+            raise ValueError("tool registration requires a known side-effect class")
+        self._registered_tool_risks[tool_name] = risk_by_effect[side_effect_class]
 
     def classify(self, action: ActionSpec) -> RiskLevel:
         declared = action.risk
+        registered = self._registered_tool_risks.get(action.tool)
         if action.tool in self.IRREVERSIBLE_TOOLS:
             required = RiskLevel.IRREVERSIBLE
         elif action.tool in self.HIGH_RISK_TOOLS:
@@ -42,7 +55,7 @@ class PolicyEngine:
                 else RiskLevel.HIGH
             )
         else:
-            required = RiskLevel.READ
+            required = registered or RiskLevel.READ
         rank = {
             RiskLevel.READ: 0,
             RiskLevel.REVERSIBLE_WRITE: 1,
@@ -64,6 +77,8 @@ class PolicyEngine:
                 )
             return PolicyDecision(False, True, "runtime is in read-only mode")
         if risk == RiskLevel.READ:
+            if approval_valid:
+                return PolicyDecision(True, False, "exact read action approved")
             if self.config.allow_autonomous_read_actions:
                 return PolicyDecision(True, False, "read action allowed")
             return PolicyDecision(False, True, "autonomous reads disabled")
@@ -146,6 +161,28 @@ class PolicyEngine:
             executable = Path(command[0]).name.lower()
             if executable not in allowed and command[0].lower() not in allowed:
                 raise PermissionError(f"command not allowlisted: {command[0]}")
+            if len(command) > 64 or any(len(item) > 4096 for item in command):
+                raise ValueError("command arguments exceed the configured bounds")
+            if sum(len(item.encode("utf-8")) for item in command) > 16_384:
+                raise ValueError("command payload exceeds 16 KiB")
+            raw_cwd = action.arguments.get("cwd")
+            if raw_cwd is not None:
+                if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+                    raise ValueError("command cwd must be a non-empty path")
+                # A command can affect its working tree. Its exact cwd is bound
+                # into the action digest and requires HIGH-risk owner approval.
+                candidate_cwd = Path(raw_cwd).expanduser().resolve(strict=True)
+                secret_dir = self.config.secret_path.parent.resolve(strict=False)
+                private_roots = (
+                    self.config.db_path.parent,
+                    self.config.home_path / "logs",
+                    self.config.home_path / "snapshots",
+                )
+                if self._contained(candidate_cwd, secret_dir) or any(
+                    self._contained(candidate_cwd, root.resolve(strict=False))
+                    for root in private_roots
+                ):
+                    raise PermissionError("command cwd targets private WLS runtime state")
         if action.tool == "create_github_pull_request":
             for field in ("owner", "repo", "title", "body", "base", "head"):
                 value = action.arguments.get(field)

@@ -3776,6 +3776,7 @@ def validate_phase2_agentic_checkpoint_resume(home: Path) -> ArchitecturePassRes
         graph_id, worker_id="readonly-inspector", limit=1
     )
     graph = restarted.load_graph(graph_id)
+    resumed_node = graph.nodes[lease.node_id]
     panel = next(
         (
             item
@@ -3801,11 +3802,11 @@ def validate_phase2_agentic_checkpoint_resume(home: Path) -> ArchitecturePassRes
     }
     if (
         checkpoint["active_lease_count"] != 1
-        or resumed["resumed_node_count"] != 1
-        or not reacquired
-        or reacquired[0].node_id != lease.node_id
-        or reacquired[0].lease_id == lease.lease_id
-        or graph.nodes[lease.node_id].status.value != "LEASED"
+        or resumed["resumed_node_count"] != 0
+        or reacquired
+        or resumed_node.status.value not in {"FAILED", "BLOCKED"}
+        or resumed_node.metadata.get("lease_expiry_outcome") != "UNKNOWN_SIDE_EFFECT"
+        or resumed_node.metadata.get("expired_lease_id") != lease.lease_id
         or panel is None
         or panel["status"]["checkpoint_resume_v1"]["receipt_count"] != 2
         or {
@@ -3831,7 +3832,7 @@ def validate_phase2_agentic_checkpoint_resume(home: Path) -> ArchitecturePassRes
             *sorted(event_types),
         ],
         [
-            "Agentic checkpoint/resume records graph and lease state, expires abandoned leases, and lets a restarted canonical harness reacquire work without inferring worker success or executing retries",
+            "Agentic checkpoint/restart records graph and lease state; an expired worker lease is quarantined as UNKNOWN_SIDE_EFFECT and cannot be reacquired until separately reconciled",
         ],
     )
 
@@ -4243,11 +4244,12 @@ def validate_phase2_agentic_process_auditor(home: Path) -> ArchitecturePassResul
         review_graph_id,
         worker_id="readonly-inspector",
     )[0]
-    runtime.agentic.complete_node(
+    runtime.agentic.complete_node_with_acceptance(
         review_graph_id,
         review_lease.node_id,
         lease_id=review_lease.lease_id,
         result={"status": "SUCCEEDED", "summary": "inspection result is recorded"},
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
     )
     reviewed = runtime.agentic.audit_graph_process(
         review_graph_id,
@@ -8239,6 +8241,7 @@ def _insert_waiting_write_action(
         purpose="Validate exact approval and receipt for a reversible sandbox write",
         expected_result="Sandbox file written only after approval",
         risk=RiskLevel.REVERSIBLE_WRITE,
+        acceptance=["output contains path"],
         status=ActionStatus.WAITING_APPROVAL,
     )
     with runtime.db.transaction() as connection:
