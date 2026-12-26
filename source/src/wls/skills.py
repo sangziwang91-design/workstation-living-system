@@ -10,6 +10,111 @@ from .schemas import CandidateStatus, RiskLevel, SkillDefinition, digest_json, u
 from .text import tokens
 
 
+_PARAMETERIZED_SKILL_TOOLS = frozenset({"list_directory"})
+_INPUT_TYPES = frozenset({"string", "integer", "number", "boolean"})
+
+
+def validate_skill_input_schema(schema: dict[str, Any]) -> None:
+    """Validate the deliberately small, non-executable task-input schema subset."""
+    if not isinstance(schema, dict) or set(schema) != {
+        "type", "properties", "required", "additionalProperties"
+    }:
+        raise ValueError("input_schema must declare type, properties, required, and additionalProperties")
+    if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
+        raise ValueError("input_schema must be a closed object schema")
+    properties = schema.get("properties")
+    required = schema.get("required")
+    if not isinstance(properties, dict) or not properties:
+        raise ValueError("input_schema properties must be a non-empty object")
+    if not isinstance(required, list) or len(required) != len(set(required)):
+        raise ValueError("input_schema required must be a unique list")
+    if not set(required).issubset(properties):
+        raise ValueError("input_schema required references an undeclared property")
+    for name, spec in properties.items():
+        if not isinstance(name, str) or not name or not isinstance(spec, dict):
+            raise ValueError("input_schema property names and definitions must be valid")
+        allowed = {"type", "minLength", "maxLength", "minimum", "maximum", "enum"}
+        if set(spec) - allowed or spec.get("type") not in _INPUT_TYPES:
+            raise ValueError(f"unsupported input property definition: {name}")
+        if "minLength" in spec and (spec["type"] != "string" or type(spec["minLength"]) is not int or spec["minLength"] < 0):
+            raise ValueError(f"invalid minLength for input: {name}")
+        if "maxLength" in spec and (spec["type"] != "string" or type(spec["maxLength"]) is not int or spec["maxLength"] < 1):
+            raise ValueError(f"invalid maxLength for input: {name}")
+        if "minimum" in spec and (spec["type"] not in {"integer", "number"} or type(spec["minimum"]) not in {int, float}):
+            raise ValueError(f"invalid minimum for input: {name}")
+        if "maximum" in spec and (spec["type"] not in {"integer", "number"} or type(spec["maximum"]) not in {int, float}):
+            raise ValueError(f"invalid maximum for input: {name}")
+        if "enum" in spec and (not isinstance(spec["enum"], list) or not spec["enum"]):
+            raise ValueError(f"invalid enum for input: {name}")
+
+
+def validate_task_inputs(schema: dict[str, Any], inputs: dict[str, Any]) -> None:
+    validate_skill_input_schema(schema)
+    if not isinstance(inputs, dict):
+        raise ValueError("task_inputs must be an object")
+    properties = schema["properties"]
+    unknown = set(inputs) - set(properties)
+    missing = set(schema["required"]) - set(inputs)
+    if unknown:
+        raise ValueError(f"unexpected task_inputs: {sorted(unknown)}")
+    if missing:
+        raise ValueError(f"missing required task_inputs: {sorted(missing)}")
+    for name, value in inputs.items():
+        spec = properties[name]
+        kind = spec["type"]
+        valid = (
+            isinstance(value, str) if kind == "string" else
+            type(value) is int if kind == "integer" else
+            type(value) in {int, float} if kind == "number" else
+            type(value) is bool
+        )
+        if not valid:
+            raise ValueError(f"task_input {name} must be {kind}")
+        if kind == "string":
+            if len(value) < spec.get("minLength", 0) or len(value) > spec.get("maxLength", 1000000):
+                raise ValueError(f"task_input {name} violates string length constraints")
+        if kind in {"integer", "number"}:
+            if "minimum" in spec and value < spec["minimum"]:
+                raise ValueError(f"task_input {name} is below minimum")
+            if "maximum" in spec and value > spec["maximum"]:
+                raise ValueError(f"task_input {name} exceeds maximum")
+        if "enum" in spec and value not in spec["enum"]:
+            raise ValueError(f"task_input {name} is not an allowed value")
+
+
+def bind_skill_step_arguments(
+    step: dict[str, Any],
+    input_schema: dict[str, Any],
+    task_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind declared top-level argument slots; never interpolate arbitrary text."""
+    arguments = step.get("arguments", {})
+    bindings = step.get("argument_bindings", {})
+    if not isinstance(arguments, dict) or not isinstance(bindings, dict):
+        raise ValueError("skill arguments and argument_bindings must be objects")
+    if not input_schema:
+        if bindings or task_inputs:
+            raise ValueError("task inputs supplied to a skill without an input schema")
+        return dict(arguments)
+    validate_task_inputs(input_schema, task_inputs)
+    if not bindings:
+        raise ValueError("parameterized skill step requires argument_bindings")
+    properties = input_schema["properties"]
+    if set(bindings.values()) != set(properties):
+        raise ValueError("argument_bindings must consume every declared input exactly once")
+    if len(set(bindings.values())) != len(bindings):
+        raise ValueError("argument_bindings cannot bind one input more than once")
+    resolved = dict(arguments)
+    for argument_name, input_name in bindings.items():
+        if (
+            not isinstance(argument_name, str) or not argument_name
+            or not isinstance(input_name, str) or input_name not in properties
+        ):
+            raise ValueError("argument_bindings contains an undeclared input or invalid argument")
+        resolved[argument_name] = task_inputs[input_name]
+    return resolved
+
+
 class SkillLibrary:
     """Versioned declarative skills. Skills cannot contain arbitrary Python code."""
 
@@ -55,6 +160,12 @@ class SkillLibrary:
             raise ValueError("skill requires at least one step")
         if len(skill.steps) > 20:
             raise ValueError("skill exceeds 20 steps")
+        if skill.input_schema:
+            validate_skill_input_schema(skill.input_schema)
+            if skill.risk != RiskLevel.READ:
+                raise ValueError("parameterized skills must remain READ risk")
+            if len(skill.steps) != 1 or skill.steps[0].get("tool") not in _PARAMETERIZED_SKILL_TOOLS:
+                raise ValueError("parameterized skills are restricted to one approved read-only tool")
         for index, step in enumerate(skill.steps):
             if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
                 raise ValueError(f"invalid skill step {index}")
@@ -64,6 +175,11 @@ class SkillLibrary:
                 raise ValueError(
                     "irreversible tools cannot be embedded in learned skills"
                 )
+            if step.get("argument_bindings"):
+                if not skill.input_schema:
+                    raise ValueError("argument_bindings require an input_schema")
+                if set(step["argument_bindings"].values()) != set(skill.input_schema["properties"]):
+                    raise ValueError("argument_bindings must cover every declared input")
 
     def active(self) -> list[dict[str, Any]]:
         rows = self.db.query_all(
