@@ -175,11 +175,16 @@ class SkillLibrary:
                 raise ValueError(
                     "irreversible tools cannot be embedded in learned skills"
                 )
-            if step.get("argument_bindings"):
-                if not skill.input_schema:
-                    raise ValueError("argument_bindings require an input_schema")
-                if set(step["argument_bindings"].values()) != set(skill.input_schema["properties"]):
+            bindings = step.get("argument_bindings", {})
+            if not isinstance(bindings, dict):
+                raise ValueError("argument_bindings must be an object")
+            if skill.input_schema:
+                if not bindings:
+                    raise ValueError("parameterized skill steps require argument_bindings")
+                if set(bindings.values()) != set(skill.input_schema["properties"]):
                     raise ValueError("argument_bindings must cover every declared input")
+            elif bindings:
+                raise ValueError("argument_bindings require an input_schema")
 
     def active(self) -> list[dict[str, Any]]:
         rows = self.db.query_all(
