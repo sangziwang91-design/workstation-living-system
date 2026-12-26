@@ -8674,7 +8674,11 @@ class LivingSystem:
         return receipt
 
     def record_agentic_harness_epoch_audit(self, *, reason: str) -> dict[str, Any]:
-        """Record cumulative receipts across all graphs in this runtime database."""
+        """Record cumulative receipts across all graphs in this runtime database.
+
+        Successful mailbox imports contribute acceptance traces just like
+        direct node completions; transport success alone does not.
+        """
         status = self.status()
         graph_count = len(self.agentic_task_receipts(limit=100))
         manifest_count = len(self.agentic_context_manifest_receipts(limit=100))
