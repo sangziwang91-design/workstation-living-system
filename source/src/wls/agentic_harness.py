@@ -1033,6 +1033,10 @@ class AgenticHarness:
             node = graph.nodes[node_id]
             if node.status is not TaskNodeStatus.FAILED:
                 raise ValueError("retry preparation requires a FAILED node")
+            if node.metadata.get("lease_expiry_outcome") == "UNKNOWN_SIDE_EFFECT":
+                raise ValueError(
+                    "unknown side effect must be explicitly reconciled before retry"
+                )
             if node.attempts >= node.max_attempts:
                 raise ValueError("retry preparation blocked by attempt budget")
             previous = {
@@ -1341,7 +1345,8 @@ class AgenticHarness:
             raise ValueError("invalid unknown-side-effect resolution")
         if not reason.strip() or not isinstance(evidence, dict):
             raise ValueError("resolution reason and evidence object are required")
-        if evidence.get("verified_by", "").strip().lower() != "owner":
+        verified_by = evidence.get("verified_by")
+        if not isinstance(verified_by, str) or verified_by.strip().lower() != "owner":
             raise ValueError("unknown-side-effect resolution must be verified by owner")
         if resolution == "RETRY_SAFE":
             required = ("verification_method", "evidence_ref")
