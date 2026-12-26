@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import json
 
 import pytest
 
 from wls.config import default_config
 from wls.runtime import LivingSystem
 from wls.planner import PlanningProvider
-from wls.schemas import CandidateStatus, RiskLevel, SkillDefinition
+from wls.schemas import ActionSpec, CandidateStatus, Plan, RiskLevel, SkillDefinition, new_id, utc_now
 
 
 INPUT_SCHEMA = {
@@ -161,6 +162,66 @@ def test_parameterized_skill_fails_closed_on_invalid_task_inputs(
         }
         with pytest.raises(ValueError, match=message):
             runtime.planner.plan(context)
+    finally:
+        runtime.db.close_all()
+
+
+def record_successful_directory_episode(
+    runtime: LivingSystem, directory: Path
+) -> None:
+    cycle_id = new_id("cycle")
+    runtime.db.execute(
+        "INSERT INTO cycles(cycle_id,started_at,status) VALUES (?,?,?)",
+        (cycle_id, utc_now(), "RUNNING"),
+    )
+    action = ActionSpec(
+        tool="list_directory",
+        arguments={"path": str(directory), "limit": 20},
+        purpose="inspect a sample directory",
+        expected_result="bounded directory listing",
+        risk=RiskLevel.READ,
+    )
+    plan = Plan(rationale="record a successful directory inspection", actions=[action])
+    runtime._persist_plan_and_ack_events(cycle_id, plan, [])
+    outcomes = runtime._execute_plan(plan)
+    assert len(outcomes) == 1
+    assert outcomes[0]["success"] is True
+
+
+def test_sleep_skill_induction_extracts_directory_parameter_from_distinct_episodes(
+    tmp_path: Path,
+) -> None:
+    runtime = make_runtime(tmp_path)
+    try:
+        training_directories = [
+            runtime.config.sandbox_path / f"training_{index}"
+            for index in range(3)
+        ]
+        for index, directory in enumerate(training_directories):
+            directory.mkdir(parents=True)
+            (directory / f"training-{index}.txt").write_text(
+                f"training {index}", encoding="utf-8"
+            )
+            record_successful_directory_episode(runtime, directory)
+
+        skill_ids = runtime.skills.propose_from_action_sequences(minimum_repeats=3)
+        assert len(skill_ids) == 1
+        row = runtime.db.query_one(
+            "SELECT status,definition_json FROM skills WHERE skill_id=?",
+            (skill_ids[0],),
+        )
+        assert row is not None
+        assert row["status"] == CandidateStatus.PROPOSED.value
+        candidate = json.loads(row["definition_json"])
+        step = candidate["steps"][0]
+        assert candidate["description"].startswith("Induced one directory input")
+        assert step["tool"] == "list_directory"
+        assert step["arguments"] == {"limit": 20}
+        assert step["argument_bindings"] == {"path": "directory"}
+        assert step["input_schema"] == INPUT_SCHEMA
+        assert skill_ids[0] not in {
+            skill["skill_id"] for skill in runtime.skills.active()
+        }
     finally:
         runtime.db.close_all()
 
