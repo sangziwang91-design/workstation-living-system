@@ -1259,6 +1259,7 @@ class AgenticHarness:
                 (graph_id, worker_id),
             ).fetchall()
             recovered_nodes: list[dict[str, Any]] = []
+            quarantined_node_count = 0
             recovered_at = utc_now()
             for row in rows:
                 node_id = str(row["node_id"])
@@ -1270,22 +1271,32 @@ class AgenticHarness:
                     """,
                     (recovered_at, row["lease_id"]),
                 )
+                quarantined = False
                 if node_id in graph.nodes:
                     node = graph.nodes[node_id]
                     if (
                         node.status is TaskNodeStatus.LEASED
                         and node.lease_id == row["lease_id"]
                     ):
-                        graph.transition(node_id, TaskNodeStatus.READY)
-                        graph.nodes[node_id].lease_id = None
-                        graph.nodes[node_id].worker_id = None
-                        graph.nodes[node_id].error = None
+                        # A stale worker may have completed an external side
+                        # effect before its heartbeat disappeared. Never hand
+                        # the same node to another worker without reconciliation.
+                        node.metadata["lease_expiry_outcome"] = "UNKNOWN_SIDE_EFFECT"
+                        node.metadata["expired_lease_id"] = str(row["lease_id"])
+                        graph.fail(
+                            node_id,
+                            "stale worker lease; outcome is unknown and requires reconciliation",
+                        )
+                        node.worker_id = None
+                        quarantined = True
+                        quarantined_node_count += 1
                 recovered_nodes.append(
                     {
                         "node_id": node_id,
                         "expired_lease_id": row["lease_id"],
                         "worker_id": row["worker_id"],
                         "previous_expires_at": row["expires_at"],
+                        "quarantined": quarantined,
                     }
                 )
             self._persist_graph(graph, connection)
@@ -1296,14 +1307,16 @@ class AgenticHarness:
                 "reason": reason,
                 "recovered_at": recovered_at,
                 "recovered_lease_count": len(rows),
+                "quarantined_node_count": quarantined_node_count,
                 "recovered_nodes": recovered_nodes,
                 "graph_digest": graph.snapshot()["graph_digest"],
                 "direct_execution": False,
                 "retry_executed": False,
+                "reacquisition_allowed": False,
                 "claim_ceiling": (
-                    "stale worker lease recovery receipt only; leased nodes may "
-                    "return to READY, but no retry, worker result, repair success, "
-                    "or task completion is inferred"
+                    "stale worker lease quarantined as UNKNOWN_SIDE_EFFECT; no "
+                    "automatic requeue, retry, worker result, repair success, or "
+                    "task completion is inferred"
                 ),
             }
             self.ledger.append(
