@@ -1857,7 +1857,7 @@ def test_single_software_convergence_audit_records_remaining_tail_gaps(
     ]
     assert receipt["invariants"]["branch_is_not_final_state"] is True
     assert receipt["invariants"]["single_living_system_authority"] is True
-    assert receipt["receipt_counts"]["agentic_acceptance_trace"] == 1
+    assert receipt["receipt_counts"]["agentic_acceptance_trace"] == 2
     assert receipt["receipt_counts"]["agentic_context_packet"] == 1
     assert receipt["receipt_counts"]["agentic_context_epoch"] == 1
     assert receipt["receipt_counts"]["agentic_process_audit"] == 1
