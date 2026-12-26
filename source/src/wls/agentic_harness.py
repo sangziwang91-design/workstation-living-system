@@ -1619,14 +1619,8 @@ class AgenticHarness:
                     artifact_root=artifact_root,
                 )
             else:
-                completion = self.complete_node(
-                    envelope.graph_id,
-                    envelope.node_id,
-                    lease_id=envelope.lease_id,
-                    result={
-                        "status": envelope.status.upper(),
-                        "payload": envelope.payload,
-                    },
+                raise ValueError(
+                    "successful result envelope import requires explicit acceptance checks"
                 )
         else:
             completion = self.fail_node(
