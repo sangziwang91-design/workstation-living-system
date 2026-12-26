@@ -8902,6 +8902,7 @@ class LivingSystem:
         source_branch: str | None = None,
         required_live_tail_tests: list[str] | None = None,
     ) -> dict[str, Any]:
+        """Audit convergence evidence, including accepted mailbox completions."""
         required_tail = required_live_tail_tests or [
             "30-round campaign replay against disposable campaign home",
             "installed package compatibility smoke against disposable WLS home",
