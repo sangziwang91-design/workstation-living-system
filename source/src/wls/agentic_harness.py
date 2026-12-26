@@ -1549,6 +1549,12 @@ class AgenticHarness:
         acceptance_checks: list[dict[str, Any]] | None = None,
         artifact_root: Path | str | None = None,
     ) -> dict[str, Any]:
+        """Import a result; SUCCEEDED requires explicit machine acceptance checks.
+
+        Failed worker outcomes can be recorded without acceptance checks. A
+        success label alone never completes a node; missing checks leave the
+        result available for a corrected, evidence-backed import attempt.
+        """
         mailbox = AgenticFileMailbox(mailbox_root)
         envelope = mailbox.read_result(message_id)
         previous = self._previous_result_envelope_receipt(envelope.message_id)
