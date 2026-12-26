@@ -391,10 +391,11 @@ class Planner:
             offsets[skill_id] = index + 1
             if action.get("tool") != step.get("tool"):
                 raise ValueError("planned skill tool differs from the canonical skill definition")
+            input_schema = step.get("input_schema", {})
             action["arguments"] = bind_skill_step_arguments(
-                step, skill.get("input_schema", {}), task_inputs
+                step, input_schema, task_inputs
             )
-            if skill.get("input_schema"):
+            if input_schema:
                 sandbox_root = Path(context["paths"]["sandbox"]).expanduser().resolve()
                 target = Path(str(action["arguments"].get("path", ""))).expanduser().resolve()
                 try:
