@@ -94,7 +94,7 @@ def plan_for_directory(runtime: LivingSystem, skill: dict[str, Any], directory: 
         ],
         "matching_skills": [skill],
         "budget": {"max_actions": 1},
-        "paths": {"outbox": str(runtime.config.outbox_path)},
+        "paths": {"outbox": str(runtime.config.outbox_path), "sandbox": str(runtime.config.sandbox_path)},
     }
     return runtime.planner.plan(context)
 
@@ -156,7 +156,7 @@ def test_parameterized_skill_fails_closed_on_invalid_task_inputs(
             "goals": [{"goal_id": "goal_test", "task_spec": {"inputs": inputs}}],
             "matching_skills": [skill],
             "budget": {"max_actions": 1},
-            "paths": {"outbox": str(runtime.config.outbox_path)},
+            "paths": {"outbox": str(runtime.config.outbox_path), "sandbox": str(runtime.config.sandbox_path)},
         }
         with pytest.raises(ValueError, match=message):
             runtime.planner.plan(context)
