@@ -1193,6 +1193,46 @@ def test_agentic_file_mailbox_rejects_payload_digest_mismatch(tmp_path: Path) ->
         mailbox.read_result("bad-result")
 
 
+def test_agentic_file_mailbox_requires_acceptance_for_successful_result(
+    tmp_path: Path,
+) -> None:
+    runtime = LivingSystem(default_config(tmp_path / "home"))
+    mailbox_root = tmp_path / "mailbox"
+    receipt = runtime.agentic.admit_and_compile(
+        "Inspect result without acceptance",
+        acceptance=["inspection result is recorded"],
+        evidence_required=["agentic_task_graph_compiled"],
+    )
+    graph_id = receipt["graph"]["graph_id"]
+    lease = runtime.agentic.acquire_ready_leases(
+        graph_id, worker_id="readonly-inspector"
+    )[0]
+    result = ResultEnvelope.create(
+        message_id="result-without-acceptance",
+        in_reply_to="task-message",
+        graph_id=graph_id,
+        node_id=lease.node_id,
+        lease_id=lease.lease_id,
+        sender="pytest-worker",
+        recipient="LivingSystem.AgenticHarness",
+        status="SUCCEEDED",
+        payload={"summary": "unverified success"},
+    )
+    mailbox = AgenticFileMailbox(mailbox_root)
+    mailbox.write_result(result)
+
+    with pytest.raises(ValueError, match="explicit acceptance checks"):
+        runtime.agentic.import_node_result_envelope(
+            mailbox_root=mailbox_root,
+            message_id=result.message_id,
+        )
+
+    assert (mailbox_root / "results" / "result-without-acceptance.json").exists()
+    assert runtime.agentic.load_graph(graph_id).nodes[lease.node_id].status is (
+        TaskNodeStatus.LEASED
+    )
+
+
 def test_agentic_file_mailbox_quarantines_duplicate_result_replay(
     tmp_path: Path,
 ) -> None:
@@ -1231,6 +1271,7 @@ def test_agentic_file_mailbox_quarantines_duplicate_result_replay(
     imported = runtime.agentic.import_node_result_envelope(
         mailbox_root=mailbox_root,
         message_id=result.message_id,
+        acceptance_checks=[{"check_id": "status", "type": "result_status"}],
     )
 
     mailbox.write_result(result)
