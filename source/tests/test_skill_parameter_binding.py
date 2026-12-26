@@ -222,6 +222,53 @@ def test_sleep_skill_induction_extracts_directory_parameter_from_distinct_episod
         assert skill_ids[0] not in {
             skill["skill_id"] for skill in runtime.skills.active()
         }
+
+        # Exercise the induced candidate after a separate approval gate. This
+        # test passes an approved in-memory view to Planner; it does not alter
+        # the persisted PROPOSED status or bypass the production transition API.
+        holdout = runtime.config.sandbox_path / "holdout_unseen"
+        holdout.mkdir(parents=True)
+        (holdout / "holdout-only.txt").write_text("holdout", encoding="utf-8")
+        approved_view = {**candidate, "status": CandidateStatus.APPROVED.value}
+        learned_plan = plan_for_directory(runtime, approved_view, holdout)
+        learned_result = runtime.tools.execute(learned_plan.actions[0])
+        assert learned_result.success is True
+        learned_names = {item["name"] for item in learned_result.output["items"]}
+        assert learned_names == {"holdout-only.txt"}
+
+        # Frozen baseline: the original repeated-action implementation keeps
+        # the first training path as a constant and cannot target the holdout.
+        baseline_id = "skill_frozen_directory_baseline"
+        baseline = {
+            "skill_id": baseline_id,
+            "status": CandidateStatus.APPROVED.value,
+            "risk": RiskLevel.READ.value,
+            "steps": [
+                {
+                    "tool": "list_directory",
+                    "arguments": {"path": str(training_directories[0]), "limit": 20},
+                    "purpose": "inspect a sample directory",
+                }
+            ],
+        }
+        runtime.planner.provider = FixedSkillProvider(baseline_id)
+        baseline_plan = runtime.planner.plan(
+            {
+                "goals": [{"goal_id": "baseline_goal", "task_spec": {}}],
+                "matching_skills": [baseline],
+                "budget": {"max_actions": 1},
+                "paths": {
+                    "outbox": str(runtime.config.outbox_path),
+                    "sandbox": str(runtime.config.sandbox_path),
+                },
+            }
+        )
+        baseline_result = runtime.tools.execute(baseline_plan.actions[0])
+        assert baseline_result.success is True
+        baseline_names = {item["name"] for item in baseline_result.output["items"]}
+        assert "holdout-only.txt" not in baseline_names
+        assert learned_names == {"holdout-only.txt"}
+        assert baseline_names == {"training-0.txt"}
     finally:
         runtime.db.close_all()
 
