@@ -1326,6 +1326,107 @@ class AgenticHarness:
             )
             return payload
 
+    def resolve_unknown_side_effect(
+        self,
+        graph_id: str,
+        node_id: str,
+        *,
+        resolution: str,
+        evidence: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any]:
+        """Require an explicit owner reconciliation before a stale node can resume."""
+        allowed = {"SUCCEEDED", "FAILED", "CANCELLED", "RETRY_SAFE"}
+        if resolution not in allowed:
+            raise ValueError("invalid unknown-side-effect resolution")
+        if not reason.strip() or not isinstance(evidence, dict):
+            raise ValueError("resolution reason and evidence object are required")
+        if evidence.get("verified_by", "").strip().lower() != "owner":
+            raise ValueError("unknown-side-effect resolution must be verified by owner")
+        if resolution == "RETRY_SAFE":
+            required = ("verification_method", "evidence_ref")
+            if evidence.get("no_side_effect_verified") is not True or any(
+                not isinstance(evidence.get(key), str) or not evidence[key].strip()
+                for key in required
+            ):
+                raise ValueError(
+                    "RETRY_SAFE requires no_side_effect_verified=true, "
+                    "verification_method, evidence_ref, and verified_by=owner"
+                )
+        elif not any(
+            isinstance(evidence.get(key), str) and evidence[key].strip()
+            for key in ("owner_note", "evidence_ref", "resolution_reason")
+        ):
+            raise ValueError(
+                "resolution evidence requires owner_note, evidence_ref, or resolution_reason"
+            )
+
+        with self.db.transaction() as connection:
+            graph = self._load_graph_for_update(graph_id, connection)
+            node = graph.nodes.get(node_id)
+            if node is None:
+                raise KeyError(f"unknown task node: {node_id}")
+            if (
+                node.status not in {TaskNodeStatus.FAILED, TaskNodeStatus.BLOCKED}
+                or node.metadata.get("lease_expiry_outcome") != "UNKNOWN_SIDE_EFFECT"
+            ):
+                raise ValueError("node is not awaiting unknown-side-effect resolution")
+            previous = {
+                "status": node.status.value,
+                "attempts": node.attempts,
+                "expired_lease_id": node.metadata.get("expired_lease_id"),
+            }
+            if resolution == "RETRY_SAFE":
+                if node.status is not TaskNodeStatus.FAILED:
+                    raise ValueError("retry-safe resolution cannot reopen a BLOCKED node")
+                if node.attempts >= node.max_attempts:
+                    raise ValueError("retry-safe resolution blocked by attempt budget")
+                graph.transition(node_id, TaskNodeStatus.READY)
+                node.error = None
+                node.metadata["lease_expiry_outcome"] = "RETRY_SAFE_VERIFIED"
+            elif resolution == "SUCCEEDED":
+                node.status = TaskNodeStatus.SUCCEEDED
+                node.result_digest = digest_json(
+                    {"owner_resolution": resolution, "evidence": evidence}
+                )
+                node.error = None
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_SUCCEEDED"
+            elif resolution == "FAILED":
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_FAILED"
+            else:
+                node.status = TaskNodeStatus.CANCELLED
+                node.error = reason
+                node.metadata["lease_expiry_outcome"] = "OWNER_CONFIRMED_CANCELLED"
+            node.metadata["lease_resolution"] = {
+                "resolution": resolution,
+                "reason": reason,
+                "evidence": evidence,
+                "resolved_at": utc_now(),
+            }
+            node.lease_id = None
+            node.worker_id = None
+            self._persist_graph(graph, connection)
+            payload = {
+                "resolution_id": new_id("lease_resolution"),
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "resolution": resolution,
+                "reason": reason,
+                "evidence": evidence,
+                "previous": previous,
+                "new_status": node.status.value,
+                "retry_authorized": resolution == "RETRY_SAFE",
+                "direct_execution": False,
+                "claim_ceiling": (
+                    "owner reconciliation receipt only; referenced external evidence "
+                    "is recorded but not independently verified by WLS"
+                ),
+            }
+            self.ledger.append(
+                "agentic_unknown_side_effect_resolved", payload, connection
+            )
+            return payload
+
     def propose_worker_candidates(
         self,
         graph_id: str,
