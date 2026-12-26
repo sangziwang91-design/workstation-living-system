@@ -26,8 +26,12 @@ def validate_skill_input_schema(schema: dict[str, Any]) -> None:
     required = schema.get("required")
     if not isinstance(properties, dict) or not properties:
         raise ValueError("input_schema properties must be a non-empty object")
-    if not isinstance(required, list) or len(required) != len(set(required)):
-        raise ValueError("input_schema required must be a unique list")
+    if (
+        not isinstance(required, list)
+        or not all(isinstance(item, str) for item in required)
+        or len(required) != len(set(required))
+    ):
+        raise ValueError("input_schema required must be a unique list of strings")
     if not set(required).issubset(properties):
         raise ValueError("input_schema required references an undeclared property")
     for name, spec in properties.items():
@@ -100,6 +104,12 @@ def bind_skill_step_arguments(
     if not bindings:
         raise ValueError("parameterized skill step requires argument_bindings")
     properties = input_schema["properties"]
+    if not all(
+        isinstance(argument_name, str) and argument_name
+        and isinstance(input_name, str) and input_name in properties
+        for argument_name, input_name in bindings.items()
+    ):
+        raise ValueError("argument_bindings contains an undeclared input or invalid argument")
     if set(bindings.values()) != set(properties):
         raise ValueError("argument_bindings must consume every declared input exactly once")
     if len(set(bindings.values())) != len(bindings):
@@ -188,6 +198,12 @@ class SkillLibrary:
             if input_schema:
                 if not bindings:
                     raise ValueError("parameterized skill steps require argument_bindings")
+                if not all(
+                    isinstance(argument_name, str) and argument_name
+                    and isinstance(input_name, str)
+                    for argument_name, input_name in bindings.items()
+                ):
+                    raise ValueError("argument_bindings must map string argument names to string input names")
                 if set(bindings.values()) != set(input_schema["properties"]):
                     raise ValueError("argument_bindings must cover every declared input")
                 if step["tool"] == "list_directory":
