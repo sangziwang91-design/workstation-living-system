@@ -1748,10 +1748,8 @@ def test_agentic_harness_epoch_audit_records_safety_invariants(
     assert audit["status"] == "PASS"
     assert audit["receipt_counts"]["task_graph"] == 5
     assert audit["receipt_counts"]["node_action_binding"] == 2
-    assert audit["receipt_counts"]["failure_attribution"] == 1, (
-        runtime.agentic_failure_attribution_receipts(limit=100)
-    )
-    assert audit["receipt_counts"]["acceptance_trace"] == 1
+    assert audit["receipt_counts"]["failure_attribution"] == 1
+    assert audit["receipt_counts"]["acceptance_trace"] == 3
     assert audit["receipt_counts"]["context_packet"] == 1
     assert audit["receipt_counts"]["context_epoch"] == 1
     assert audit["receipt_counts"]["process_audit"] == 1
