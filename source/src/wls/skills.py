@@ -451,11 +451,14 @@ class SkillLibrary:
         for signature, groups in signatures.items():
             if len(groups) < minimum_repeats:
                 continue
-            name = "learned_" + "_then_".join(signature.split("|"))[:80]
-            if name in existing_names:
-                continue
             first = groups[0]
             steps = self._infer_directory_parameter_step(groups, minimum_repeats)
+            parameterized = bool(steps and steps[0].get("input_schema"))
+            name = "learned_" + "_then_".join(signature.split("|"))[:80]
+            if parameterized:
+                name += "_by_directory"
+            if name in existing_names:
+                continue
             if steps is None:
                 steps = [
                     {
@@ -469,7 +472,6 @@ class SkillLibrary:
                 self._tokens(" ".join(str(row["purpose"]) for row in first))
             )[:20]
             source_ids = [str(row["action_id"]) for group in groups for row in group]
-            parameterized = bool(steps and steps[0].get("input_schema"))
             skill = SkillDefinition(
                 name=name,
                 description=(
