@@ -987,7 +987,7 @@ def test_agentic_worker_lifecycle_marks_stale_worker_and_blocks_lease(
     assert panel["status"]["worker_lifecycle_v1"]["worker_execution"] is False
 
 
-def test_agentic_worker_lease_recovery_returns_stale_worker_node_to_ready(
+def test_agentic_worker_lease_recovery_quarantines_unknown_side_effect(
     tmp_path: Path,
 ) -> None:
     runtime = LivingSystem(default_config(tmp_path / "home"))
@@ -1036,7 +1036,7 @@ def test_agentic_worker_lease_recovery_returns_stale_worker_node_to_ready(
     reacquired = runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="readonly-inspector",
-    )[0]
+    )
 
     graph = runtime.agentic.load_graph(graph_id)
     panel = next(
@@ -1047,11 +1047,18 @@ def test_agentic_worker_lease_recovery_returns_stale_worker_node_to_ready(
     assert heartbeat["lease_id"] == lease.lease_id
     assert heartbeat["expires_at"] != heartbeat["previous_expires_at"]
     assert recovery["recovered_lease_count"] == 1
+    assert recovery["quarantined_node_count"] == 1
+    assert recovery["reacquisition_allowed"] is False
     assert recovery["recovered_nodes"][0]["expired_lease_id"] == lease.lease_id
-    assert reacquired.node_id == lease.node_id
-    assert reacquired.lease_id != lease.lease_id
-    assert graph.nodes[lease.node_id].status is TaskNodeStatus.LEASED
-    assert graph.nodes[lease.node_id].worker_id == "readonly-inspector"
+    assert recovery["recovered_nodes"][0]["quarantined"] is True
+    assert reacquired == []
+    assert graph.nodes[lease.node_id].status in {
+        TaskNodeStatus.FAILED,
+        TaskNodeStatus.BLOCKED,
+    }
+    assert graph.nodes[lease.node_id].metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
+    assert graph.nodes[lease.node_id].metadata["expired_lease_id"] == lease.lease_id
+    assert graph.nodes[lease.node_id].worker_id is None
     assert panel["status"]["worker_lease_recovery_v1"]["receipt_count"] == 2
     assert panel["status"]["worker_lease_recovery_v1"]["retry_execution"] is False
 
@@ -1343,10 +1350,10 @@ def test_agentic_file_mailbox_quarantines_late_stale_lease_result(
         worker_id=worker.worker_id,
         reason="unit test stale lease fencing recovery",
     )
-    new_lease = runtime.agentic.acquire_ready_leases(
+    new_leases = runtime.agentic.acquire_ready_leases(
         graph_id,
         worker_id="readonly-inspector",
-    )[0]
+    )
     late_result = ResultEnvelope.create(
         message_id="late-result-1",
         in_reply_to=task.message_id,
@@ -1374,9 +1381,13 @@ def test_agentic_file_mailbox_quarantines_late_stale_lease_result(
     assert quarantined["fencing"]["worker_id"] == worker.worker_id
     assert not (mailbox_root / "results" / "late-result-1.json").exists()
     assert (mailbox_root / "rejected" / "late-result-1.json").exists()
-    assert new_lease.node_id == old_lease.node_id
-    assert graph.nodes[old_lease.node_id].status is TaskNodeStatus.LEASED
-    assert graph.nodes[old_lease.node_id].lease_id == new_lease.lease_id
+    assert new_leases == []
+    assert graph.nodes[old_lease.node_id].status in {
+        TaskNodeStatus.FAILED,
+        TaskNodeStatus.BLOCKED,
+    }
+    assert graph.nodes[old_lease.node_id].lease_id is None
+    assert graph.nodes[old_lease.node_id].metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
 
 
 def test_agentic_mailbox_artifact_finalize_then_acceptance(
