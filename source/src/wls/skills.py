@@ -183,6 +183,12 @@ class SkillLibrary:
                     raise ValueError("parameterized skill steps require argument_bindings")
                 if set(bindings.values()) != set(skill.input_schema["properties"]):
                     raise ValueError("argument_bindings must cover every declared input")
+                if step["tool"] == "list_directory":
+                    if set(bindings) != {"path"} or set(step.get("arguments", {})) - {"limit"}:
+                        raise ValueError("list_directory parameter binding may only supply path and bounded limit")
+                    limit = step.get("arguments", {}).get("limit", 200)
+                    if type(limit) is not int or not 1 <= limit <= 1000:
+                        raise ValueError("parameterized list_directory limit must be between 1 and 1000")
             elif bindings:
                 raise ValueError("argument_bindings require an input_schema")
 
