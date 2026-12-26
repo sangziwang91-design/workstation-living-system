@@ -2304,10 +2304,15 @@ def test_graph_persistence_distinguishes_success_from_blocked_terminal_state(
     blocked = TaskGraph(intent_id="blocked")
     blocked.add_nodes([
         TaskNode(
+            "cancelled-parent", "Cancelled parent", "executor", ["parent cancelled"],
+            status=TaskNodeStatus.CANCELLED,
+        ),
+        TaskNode(
             "blocked", "Blocked", "executor", ["result accepted"],
+            dependencies={"cancelled-parent"},
             status=TaskNodeStatus.BLOCKED,
             error="dependency did not succeed",
-        )
+        ),
     ])
 
     for graph in (succeeded, blocked):
