@@ -160,11 +160,17 @@ class SkillLibrary:
             raise ValueError("skill requires at least one step")
         if len(skill.steps) > 20:
             raise ValueError("skill exceeds 20 steps")
-        if skill.input_schema:
-            validate_skill_input_schema(skill.input_schema)
+        parameterized_steps = [
+            step for step in skill.steps
+            if isinstance(step, dict) and step.get("input_schema")
+        ]
+        if parameterized_steps:
+            if len(skill.steps) != 1 or len(parameterized_steps) != 1:
+                raise ValueError("parameterized skills are restricted to one approved read-only step")
+            validate_skill_input_schema(parameterized_steps[0]["input_schema"])
             if skill.risk != RiskLevel.READ:
                 raise ValueError("parameterized skills must remain READ risk")
-            if len(skill.steps) != 1 or skill.steps[0].get("tool") not in _PARAMETERIZED_SKILL_TOOLS:
+            if parameterized_steps[0].get("tool") not in _PARAMETERIZED_SKILL_TOOLS:
                 raise ValueError("parameterized skills are restricted to one approved read-only tool")
         for index, step in enumerate(skill.steps):
             if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
@@ -178,10 +184,11 @@ class SkillLibrary:
             bindings = step.get("argument_bindings", {})
             if not isinstance(bindings, dict):
                 raise ValueError("argument_bindings must be an object")
-            if skill.input_schema:
+            input_schema = step.get("input_schema", {})
+            if input_schema:
                 if not bindings:
                     raise ValueError("parameterized skill steps require argument_bindings")
-                if set(bindings.values()) != set(skill.input_schema["properties"]):
+                if set(bindings.values()) != set(input_schema["properties"]):
                     raise ValueError("argument_bindings must cover every declared input")
                 if step["tool"] == "list_directory":
                     if set(bindings) != {"path"} or set(step.get("arguments", {})) - {"limit"}:
@@ -190,7 +197,7 @@ class SkillLibrary:
                     if type(limit) is not int or not 1 <= limit <= 1000:
                         raise ValueError("parameterized list_directory limit must be between 1 and 1000")
             elif bindings:
-                raise ValueError("argument_bindings require an input_schema")
+                raise ValueError("argument_bindings require a step input_schema")
 
     def active(self) -> list[dict[str, Any]]:
         rows = self.db.query_all(
