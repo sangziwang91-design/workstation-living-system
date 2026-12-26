@@ -393,6 +393,7 @@ class SkillDefinition:
     source_episode_ids: list[str] = field(default_factory=list)
     skill_id: str = field(default_factory=lambda: new_id("skill"))
     created_at: str = field(default_factory=utc_now)
+    input_schema: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
