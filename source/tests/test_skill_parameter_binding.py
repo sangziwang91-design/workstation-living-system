@@ -61,7 +61,7 @@ def make_runtime(tmp_path: Path) -> LivingSystem:
     return LivingSystem(config)
 
 
-def make_parameterized_skill(runtime: LivingSystem) -> str:
+def make_parameterized_skill(runtime: LivingSystem) -> dict[str, Any]:
     skill = SkillDefinition(
         name="inspect_parameterized_directory",
         description="List one explicitly supplied directory.",
@@ -79,11 +79,12 @@ def make_parameterized_skill(runtime: LivingSystem) -> str:
         risk=RiskLevel.READ,
         status=CandidateStatus.APPROVED,
     )
-    return runtime.skills.add(skill)
+    runtime.skills.validate_definition(skill)
+    return skill.to_dict()
 
 
-def plan_for_directory(runtime: LivingSystem, skill_id: str, directory: Path):
-    runtime.planner.provider = FixedSkillProvider(skill_id)
+def plan_for_directory(runtime: LivingSystem, skill: dict[str, Any], directory: Path):
+    runtime.planner.provider = FixedSkillProvider(str(skill["skill_id"]))
     context = {
         "goals": [
             {
@@ -91,7 +92,7 @@ def plan_for_directory(runtime: LivingSystem, skill_id: str, directory: Path):
                 "task_spec": {"inputs": {"directory": str(directory)}},
             }
         ],
-        "matching_skills": runtime.skills.match("inspect directory listing"),
+        "matching_skills": [skill],
         "budget": {"max_actions": 1},
         "paths": {"outbox": str(runtime.config.outbox_path)},
     }
@@ -103,7 +104,8 @@ def test_parameterized_skill_binds_distinct_unseen_directory_inputs(
 ) -> None:
     runtime = make_runtime(tmp_path)
     try:
-        skill_id = make_parameterized_skill(runtime)
+        skill = make_parameterized_skill(runtime)
+        skill_id = str(skill["skill_id"])
         first = runtime.config.sandbox_path / "holdout_alpha"
         second = runtime.config.sandbox_path / "holdout_beta"
         first.mkdir(parents=True)
@@ -111,8 +113,8 @@ def test_parameterized_skill_binds_distinct_unseen_directory_inputs(
         (first / "alpha-only.txt").write_text("alpha", encoding="utf-8")
         (second / "beta-only.txt").write_text("beta", encoding="utf-8")
 
-        first_plan = plan_for_directory(runtime, skill_id, first)
-        second_plan = plan_for_directory(runtime, skill_id, second)
+        first_plan = plan_for_directory(runtime, skill, first)
+        second_plan = plan_for_directory(runtime, skill, second)
 
         first_action = first_plan.actions[0]
         second_action = second_plan.actions[0]
@@ -147,11 +149,12 @@ def test_parameterized_skill_fails_closed_on_invalid_task_inputs(
 ) -> None:
     runtime = make_runtime(tmp_path)
     try:
-        skill_id = make_parameterized_skill(runtime)
+        skill = make_parameterized_skill(runtime)
+        skill_id = str(skill["skill_id"])
         runtime.planner.provider = FixedSkillProvider(skill_id)
         context = {
             "goals": [{"goal_id": "goal_test", "task_spec": {"inputs": inputs}}],
-            "matching_skills": runtime.skills.match("inspect directory listing"),
+            "matching_skills": [skill],
             "budget": {"max_actions": 1},
             "paths": {"outbox": str(runtime.config.outbox_path)},
         }
