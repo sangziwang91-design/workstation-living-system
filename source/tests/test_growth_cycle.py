@@ -104,6 +104,20 @@ def test_complete_failure_to_skill_to_reuse_retains_improvement(tmp_path: Path) 
         strategy="contract_recovery",
     )
 
+    # Rebuild the canonical runtime over the same durable home before reuse.
+    # This proves the promoted skill and its growth-cycle lineage survive a
+    # cold runtime reinitialization rather than relying on in-memory objects.
+    runtime.db.close_all()
+    runtime = make_runtime(tmp_path)
+    restored = runtime.db.query_one(
+        "SELECT status,skill_id FROM growth_cycles WHERE growth_cycle_id=?",
+        (growth_cycle_id,),
+    )
+    assert restored is not None
+    assert restored["status"] == "PROMOTED"
+    assert restored["skill_id"] == skill_id
+    assert skill_id in {item["skill_id"] for item in runtime.skills.active()}
+
     result = runtime.growth.reuse_on_runtime_task(growth_cycle_id)
 
     assert result["measurement"]["decision"] == "RETAIN"
