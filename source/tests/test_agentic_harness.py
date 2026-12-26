@@ -2313,6 +2313,22 @@ def test_graph_persistence_distinguishes_success_from_blocked_terminal_state(
     for graph in (succeeded, blocked):
         harness.db.execute(
             """
+            INSERT INTO agentic_task_intents(
+                intent_id,raw_request,intent_json,route_json,status,created_at,updated_at
+            ) VALUES (?,?,?,?,?,?,?)
+            """,
+            (
+                graph.intent_id,
+                graph.intent_id,
+                "{}",
+                "{}",
+                "ADMITTED",
+                graph.created_at,
+                graph.updated_at,
+            ),
+        )
+        harness.db.execute(
+            """
             INSERT INTO agentic_task_graphs(
                 graph_id,intent_id,graph_json,status,created_at,updated_at
             ) VALUES (?,?,?,?,?,?)
