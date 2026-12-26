@@ -7,6 +7,7 @@ import pytest
 
 from wls.config import default_config
 from wls.runtime import LivingSystem
+from wls.planner import PlanningProvider
 from wls.schemas import CandidateStatus, RiskLevel, SkillDefinition
 
 
@@ -24,7 +25,7 @@ INPUT_SCHEMA = {
 }
 
 
-class FixedSkillProvider:
+class FixedSkillProvider(PlanningProvider):
     """A deterministic test provider; it does not represent model learning."""
 
     def __init__(self, skill_id: str) -> None:
