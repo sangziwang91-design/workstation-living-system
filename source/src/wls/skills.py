@@ -365,6 +365,71 @@ class SkillLibrary:
                 connection,
             )
 
+    @staticmethod
+    def _infer_directory_parameter_step(
+        groups: list[list[Any]], minimum_repeats: int
+    ) -> list[dict[str, Any]] | None:
+        """Infer only a path slot from repeated, single-step READ directory actions."""
+        if len(groups) < minimum_repeats or any(len(group) != 1 for group in groups):
+            return None
+        rows = [group[0] for group in groups]
+        if any(
+            str(row["tool"]) != "list_directory" or str(row["risk"]) != RiskLevel.READ.value
+            for row in rows
+        ):
+            return None
+        purposes = {str(row["purpose"]).strip() for row in rows}
+        if len(purposes) != 1 or not next(iter(purposes), ""):
+            return None
+        try:
+            argument_sets = [json.loads(row["arguments_json"]) for row in rows]
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if any(not isinstance(arguments, dict) or "path" not in arguments for arguments in argument_sets):
+            return None
+        if any(set(arguments) != set(argument_sets[0]) for arguments in argument_sets):
+            return None
+        paths = [arguments.get("path") for arguments in argument_sets]
+        if (
+            not all(isinstance(path, str) and path.strip() for path in paths)
+            or len(set(paths)) < minimum_repeats
+        ):
+            return None
+        common = {
+            key: value for key, value in argument_sets[0].items() if key != "path"
+        }
+        if any(
+            digest_json({key: value for key, value in arguments.items() if key != "path"})
+            != digest_json(common)
+            for arguments in argument_sets[1:]
+        ):
+            return None
+        if set(common) - {"limit"}:
+            return None
+        limit = common.get("limit", 200)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            return None
+        return [
+            {
+                "tool": "list_directory",
+                "arguments": common,
+                "argument_bindings": {"path": "directory"},
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "directory": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096,
+                        }
+                    },
+                    "required": ["directory"],
+                    "additionalProperties": False,
+                },
+                "purpose": next(iter(purposes)),
+            }
+        ]
+
     def propose_from_action_sequences(self, minimum_repeats: int = 3) -> list[str]:
         rows = self.db.query_all(
             """
@@ -390,25 +455,33 @@ class SkillLibrary:
             if name in existing_names:
                 continue
             first = groups[0]
-            steps = [
-                {
-                    "tool": row["tool"],
-                    "arguments": json.loads(row["arguments_json"]),
-                    "purpose": row["purpose"],
-                }
-                for row in first
-            ]
+            steps = self._infer_directory_parameter_step(groups, minimum_repeats)
+            if steps is None:
+                steps = [
+                    {
+                        "tool": row["tool"],
+                        "arguments": json.loads(row["arguments_json"]),
+                        "purpose": row["purpose"],
+                    }
+                    for row in first
+                ]
             triggers = sorted(
                 self._tokens(" ".join(str(row["purpose"]) for row in first))
             )[:20]
             source_ids = [str(row["action_id"]) for group in groups for row in group]
+            parameterized = bool(steps and steps[0].get("input_schema"))
             skill = SkillDefinition(
                 name=name,
-                description=f"Learned from {len(groups)} repeated successful action sequences.",
+                description=(
+                    f"Induced one directory input from {len(groups)} distinct successful "
+                    "read-only instances."
+                    if parameterized
+                    else f"Learned from {len(groups)} repeated successful action sequences."
+                ),
                 trigger_terms=triggers,
                 steps=steps,
                 risk=RiskLevel.READ
-                if all(row["risk"] == "READ" for row in first)
+                if parameterized or all(row["risk"] == "READ" for row in first)
                 else RiskLevel.REVERSIBLE_WRITE,
                 status=CandidateStatus.PROPOSED,
                 source_episode_ids=source_ids,
