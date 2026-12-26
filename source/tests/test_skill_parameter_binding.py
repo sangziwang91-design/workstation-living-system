@@ -180,6 +180,7 @@ def record_successful_directory_episode(
         purpose="inspect a sample directory",
         expected_result="bounded directory listing",
         risk=RiskLevel.READ,
+        acceptance=["output contains items"],
     )
     plan = Plan(rationale="record a successful directory inspection", actions=[action])
     runtime._persist_plan_and_ack_events(cycle_id, plan, [])
