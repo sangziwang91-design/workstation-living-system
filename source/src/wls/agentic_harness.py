@@ -1606,22 +1606,21 @@ class AgenticHarness:
             self.ledger.append("agentic_result_envelope_quarantined", receipt)
             return receipt
         if envelope.status.upper() == "SUCCEEDED":
-            if acceptance_checks:
-                completion = self.complete_node_with_acceptance(
-                    envelope.graph_id,
-                    envelope.node_id,
-                    lease_id=envelope.lease_id,
-                    result={
-                        "status": envelope.status.upper(),
-                        "payload": envelope.payload,
-                    },
-                    acceptance_checks=acceptance_checks,
-                    artifact_root=artifact_root,
-                )
-            else:
+            if not acceptance_checks:
                 raise ValueError(
                     "successful result envelope import requires explicit acceptance checks"
                 )
+            completion = self.complete_node_with_acceptance(
+                envelope.graph_id,
+                envelope.node_id,
+                lease_id=envelope.lease_id,
+                result={
+                    "status": envelope.status.upper(),
+                    "payload": envelope.payload,
+                },
+                acceptance_checks=acceptance_checks,
+                artifact_root=artifact_root,
+            )
         else:
             completion = self.fail_node(
                 envelope.graph_id,
