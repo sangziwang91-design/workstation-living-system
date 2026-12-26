@@ -778,7 +778,7 @@ def test_agentic_node_budget_gate_records_reserve_and_block(
     assert panel["status"]["budget_gate_v1"]["provider_calls"] is False
 
 
-def test_agentic_checkpoint_resume_releases_expired_lease_after_restart(
+def test_agentic_expired_lease_quarantines_unknown_side_effect_after_restart(
     tmp_path: Path,
 ) -> None:
     runtime = LivingSystem(default_config(tmp_path / "home"))
@@ -801,7 +801,7 @@ def test_agentic_checkpoint_resume_releases_expired_lease_after_restart(
 
     resume = runtime.agentic.resume_expired_leases(
         graph_id,
-        reason="unit test resume expired lease",
+        reason="unit test reconcile expired lease",
         now=resume_at,
     )
     restarted = AgenticHarness(runtime.db, runtime.ledger)
@@ -811,6 +811,7 @@ def test_agentic_checkpoint_resume_releases_expired_lease_after_restart(
     )
 
     graph = restarted.load_graph(graph_id)
+    node = graph.nodes[lease.node_id]
     receipts = runtime.status()["agentic_checkpoint_resume_receipts"]
     panel = next(
         item
@@ -818,11 +819,15 @@ def test_agentic_checkpoint_resume_releases_expired_lease_after_restart(
         if item["panel_id"] == "agentic_tasks"
     )
     assert checkpoint["active_lease_count"] == 1
-    assert resume["resumed_node_count"] == 1
-    assert resume["resumed_nodes"][0]["expired_lease_id"] == lease.lease_id
-    assert reacquired[0].node_id == lease.node_id
-    assert reacquired[0].lease_id != lease.lease_id
-    assert graph.nodes[lease.node_id].status is TaskNodeStatus.LEASED
+    assert resume["expired_lease_count"] == 1
+    assert resume["resumed_node_count"] == 0
+    assert resume["resumed_nodes"] == []
+    assert reacquired == []
+    assert node.status is TaskNodeStatus.FAILED
+    assert node.metadata["lease_expiry_outcome"] == "UNKNOWN_SIDE_EFFECT"
+    assert node.metadata["expired_lease_id"] == lease.lease_id
+    assert node.lease_id is None
+    assert node.attempts == 1
     assert len(receipts) == 2
     assert panel["status"]["checkpoint_resume_v1"]["receipt_count"] == 2
     assert panel["status"]["checkpoint_resume_v1"]["retry_execution"] is False
