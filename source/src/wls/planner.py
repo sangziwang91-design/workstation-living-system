@@ -390,6 +390,12 @@ class Planner:
             action["arguments"] = bind_skill_step_arguments(
                 step, skill.get("input_schema", {}), task_inputs
             )
+            action["risk"] = skill.get("risk", "READ")
+            action["purpose"] = (
+                f"[skill:{skill_id}] "
+                + str(step.get("purpose", skill.get("description", "Run learned skill")))
+            )
+            action["acceptance"] = list(step.get("acceptance", []))
 
     def plan(self, context: dict[str, Any]) -> Plan:
         raw = self.provider.create_plan(context)
