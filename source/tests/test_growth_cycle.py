@@ -104,6 +104,20 @@ def test_complete_failure_to_skill_to_reuse_retains_improvement(tmp_path: Path) 
         strategy="contract_recovery",
     )
 
+    # Rebuild the canonical runtime over the same durable home before reuse.
+    # This proves the promoted skill and its growth-cycle lineage survive a
+    # cold runtime reinitialization rather than relying on in-memory objects.
+    runtime.db.close_all()
+    runtime = make_runtime(tmp_path)
+    restored = runtime.db.query_one(
+        "SELECT status,skill_id FROM growth_cycles WHERE growth_cycle_id=?",
+        (growth_cycle_id,),
+    )
+    assert restored is not None
+    assert restored["status"] == "PROMOTED"
+    assert restored["skill_id"] == skill_id
+    assert skill_id in {item["skill_id"] for item in runtime.skills.active()}
+
     result = runtime.growth.reuse_on_runtime_task(growth_cycle_id)
 
     assert result["measurement"]["decision"] == "RETAIN"
@@ -410,3 +424,124 @@ def test_crash_before_candidate_stage_is_not_restarted(
         "recovery": 0, "validation": 0,
     }
     assert restored.verify_integrity(full=True)["ok"] is True
+
+
+def test_promoted_skill_survives_separate_process_and_reuses_on_paraphrased_goal(
+    tmp_path: Path,
+) -> None:
+    """A new OS process can restore and invoke a promoted skill on new wording.
+
+    This is paraphrase transfer only: the current skill contract still stores
+    fixed tool arguments, so this test does not claim parameterized task transfer.
+    """
+    import json
+    import subprocess
+    import sys
+
+    runtime = make_runtime(tmp_path)
+    growth_cycle_id, skill_id = build_growth_cycle(
+        runtime,
+        tool="noop",
+        arguments={"reason": "repeatable contract failure"},
+        acceptance=["output contains impossible"],
+        purpose="recover repeatable noop workflow",
+        strategy="contract_recovery",
+    )
+    skill_row = runtime.db.query_one(
+        "SELECT definition_json FROM skills WHERE skill_id=?", (skill_id,)
+    )
+    assert skill_row is not None
+    definition = json.loads(skill_row["definition_json"])
+    expected_arguments = definition["steps"][0]["arguments"]
+    home = str(runtime.config.home_path)
+    runtime.db.close_all()
+
+    child = r"""
+import json
+import sys
+from pathlib import Path
+from wls.config import default_config
+from wls.runtime import LivingSystem
+
+home, growth_cycle_id, task_title = sys.argv[1:4]
+config = default_config(Path(home))
+config.sensors = []
+config.max_actions_per_cycle = 4
+config.sleep_after_idle_cycles = 100
+runtime = LivingSystem(config)
+try:
+    active = runtime.skills.active()
+    growth = runtime.db.query_one(
+        "SELECT status,skill_id FROM growth_cycles WHERE growth_cycle_id=?",
+        (growth_cycle_id,),
+    )
+    if growth is None or growth["status"] != "PROMOTED":
+        raise RuntimeError("promoted growth lineage not restored in child process")
+    skill_id = str(growth["skill_id"])
+    if skill_id not in {item["skill_id"] for item in active}:
+        raise RuntimeError("promoted skill not restored in child process")
+    result = runtime.growth.reuse_on_runtime_task(
+        growth_cycle_id, task_title=task_title
+    )
+    actions = result["reuse"]["actions"]
+    if result["measurement"]["decision"] != "RETAIN" or len(actions) != 1:
+        raise RuntimeError("paraphrased task did not execute one retained skill action")
+    action = runtime.db.query_one(
+        "SELECT skill_id,arguments_json,status FROM actions WHERE action_id=?",
+        (actions[0]["action_id"],),
+    )
+    if action is None or action["skill_id"] != skill_id:
+        raise RuntimeError("canonical planner did not execute the restored skill")
+    print(json.dumps({
+        "growth_cycle_id": growth_cycle_id,
+        "skill_id": skill_id,
+        "task_title": task_title,
+        "decision": result["measurement"]["decision"],
+        "action_status": action["status"],
+        "arguments": json.loads(action["arguments_json"]),
+        "runtime_integrity": runtime.verify_integrity(full=True)["ok"],
+        "os_process_boundary": True,
+        "transfer_scope": "PARAPHRASE_SAME_FIXED_ACTION_CONTRACT",
+    }, sort_keys=True))
+finally:
+    runtime.db.close_all()
+"""
+    task_title = "Recover a recurring noop operation from a fresh request"
+    completed = subprocess.run(
+        [sys.executable, "-c", child, home, growth_cycle_id, task_title],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert report["os_process_boundary"] is True
+    assert report["transfer_scope"] == "PARAPHRASE_SAME_FIXED_ACTION_CONTRACT"
+    assert report["growth_cycle_id"] == growth_cycle_id
+    assert report["skill_id"] == skill_id
+    assert report["task_title"] == task_title
+    assert report["decision"] == "RETAIN"
+    assert report["action_status"] == "SUCCEEDED"
+    assert report["arguments"] == expected_arguments
+    assert report["runtime_integrity"] is True
+
+    # The parent process independently reopens the same durable home and
+    # verifies the child process's action receipt and measurement.
+    restored = make_runtime(tmp_path)
+    measurement = restored.db.query_one(
+        "SELECT decision,actual_success_rate,regressions FROM growth_measurements "
+        "WHERE growth_cycle_id=? ORDER BY created_at DESC LIMIT 1",
+        (growth_cycle_id,),
+    )
+    assert measurement is not None
+    assert measurement["decision"] == "RETAIN"
+    assert measurement["actual_success_rate"] == 1.0
+    assert measurement["regressions"] == 0
+    action = restored.db.query_one(
+        "SELECT skill_id,status FROM actions WHERE skill_id=? ORDER BY rowid DESC LIMIT 1",
+        (skill_id,),
+    )
+    assert action is not None
+    assert action["status"] == "SUCCEEDED"
+    assert restored.verify_integrity(full=True)["ok"] is True
+    restored.db.close_all()
